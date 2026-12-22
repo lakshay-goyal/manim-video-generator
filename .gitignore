@@ -1,0 +1,9 @@
+.venv/
+.env
+.models/
+outputs/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+media/
+.DS_Store
