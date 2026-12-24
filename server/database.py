@@ -1,4 +1,4 @@
-"""Chats, messages and the details of videos, in Postgres. The files are in the store."""
+"""Chats, messages, and the plan and code that videos are rendered from, in Postgres."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import os
 from collections import defaultdict
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
@@ -18,6 +19,7 @@ from psycopg_pool import ConnectionPool
 from pydantic import ValidationError
 
 from tutor.llm import AgentError
+from tutor.models import VideoPlan
 
 from . import containers
 from .schemas import Chat, Message, Video
@@ -25,8 +27,14 @@ from .schemas import Chat, Message, Video
 logger = logging.getLogger("uvicorn.error")
 
 SCHEMA = Path(__file__).with_name("schema.sql")
-FILES = {"video_path": "final.mp4", "captions_path": "captions.vtt",
-         "thumbnail_path": "thumbnail.jpg"}
+
+
+@dataclass(frozen=True)
+class Source:
+    """What a finished video is rendered from."""
+
+    plan: VideoPlan
+    code: list[str]  # of each scene
 
 
 def _clean(value):
@@ -153,11 +161,7 @@ class Database:
         videos = []
         for message in chat.messages:
             if video := message.video:
-                paths = {
-                    column: f"videos/{video.id}/{name}" if video.status == "done" else None
-                    for column, name in FILES.items()
-                }
-                videos.append(_row(video, message_id=message.id, **paths))
+                videos.append(_row(video, message_id=message.id))
         with self._cursor() as cursor:
             _upsert(cursor, "chats", [_row(chat)])
             cursor.execute(
@@ -171,10 +175,46 @@ class Database:
         with self._cursor() as cursor:
             return cursor.execute("SELECT 1 FROM chats WHERE id = %s", (chat_id,)).rowcount > 0
 
-    def delete(self, chat_id: str) -> None:
+    def delete(self, chat: Chat) -> None:
         """Its messages and videos go with it."""
         with self._cursor() as cursor:
-            cursor.execute("DELETE FROM chats WHERE id = %s", (chat_id,))
+            cursor.execute(
+                "DELETE FROM video_sources WHERE video_id = ANY(%s::uuid[])",
+                ([m.video.id for m in chat.messages if m.video],),
+            )
+            cursor.execute("DELETE FROM chats WHERE id = %s", (chat.id,))
+
+    # ---- what videos are rendered from
+
+    def save_source(
+        self, video_id: str, plan: VideoPlan, code: list[str], log: str, thumbnail: bytes
+    ) -> None:
+        with self._cursor() as cursor:
+            cursor.execute(
+                "INSERT INTO video_sources (video_id, plan, code, log, thumbnail) "
+                "VALUES (%s, %s, %s, %s, %s) ON CONFLICT (video_id) DO UPDATE SET "
+                "plan = EXCLUDED.plan, code = EXCLUDED.code, log = EXCLUDED.log, "
+                "thumbnail = EXCLUDED.thumbnail",
+                (video_id, Jsonb(_clean(plan.model_dump())), _clean(code), _clean(log), thumbnail),
+            )
+
+    def source(self, video_id: str) -> Source | None:
+        with self._cursor() as cursor:
+            row = cursor.execute(
+                "SELECT plan, code FROM video_sources WHERE video_id = %s", (video_id,)
+            ).fetchone()
+        return Source(VideoPlan.model_validate(row["plan"]), row["code"]) if row else None
+
+    def thumbnail(self, video_id: str) -> bytes | None:
+        with self._cursor() as cursor:
+            row = cursor.execute(
+                "SELECT thumbnail FROM video_sources WHERE video_id = %s", (video_id,)
+            ).fetchone()
+        return row["thumbnail"] if row else None
+
+    def delete_source(self, video_id: str) -> None:
+        with self._cursor() as cursor:
+            cursor.execute("DELETE FROM video_sources WHERE video_id = %s", (video_id,))
 
 
 def make_database() -> Database:

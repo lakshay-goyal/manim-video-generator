@@ -83,12 +83,6 @@ export function Hero() {
           ))}
         </ul>
 
-        {config && config.storage !== 'r2' ? (
-          <p className="mt-8 text-xs leading-5 text-ink-faint">
-            Lessons are kept {config.storage === 'docker' ? 'in Docker ' : ''}on this computer because Cloudflare R2 is not
-            set up.
-          </p>
-        ) : null}
       </div>
     </section>
   );

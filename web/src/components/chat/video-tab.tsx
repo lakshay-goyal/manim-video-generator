@@ -1,8 +1,8 @@
 import { ChevronRightIcon } from 'lucide-react';
-import { useRef, useState, type Ref } from 'react';
+import { useState, type RefObject } from 'react';
 
 import { captionsUrl, thumbnailUrl, videoUrl } from '@/lib/api';
-import type { Video } from '@/lib/types';
+import type { RenderState, Video } from '@/lib/types';
 import { clock, cn } from '@/lib/utils';
 
 import { Problem } from './message';
@@ -37,18 +37,25 @@ function Heading({ video }: { video: Video }) {
   );
 }
 
-function Making({ video }: { video: Video }) {
-  const elapsed = useElapsed(video);
-  const total = video.scenes.length;
-  const ready = video.scenes.filter(isReady).length;
+function Working({
+  stage,
+  detail,
+  ready,
+  total,
+  note,
+}: {
+  stage: string;
+  detail: string;
+  /** Scenes. */
+  ready: number;
+  total: number;
+  note: string;
+}) {
   return (
     <div className="grid w-full max-w-sm gap-4 px-5 text-center">
       <div>
-        <p className="text-[15px] font-medium">{video.stage}</p>
-        <p className="mt-1 text-[13px] text-ink-faint tabular-nums">
-          {total > 0 ? `${ready} of ${total} scenes ready · ` : ''}
-          {video.started_at ? clock(elapsed) : 'Starts when the video before it is finished'}
-        </p>
+        <p className="text-[15px] font-medium">{stage}</p>
+        <p className="mt-1 text-[13px] text-ink-faint tabular-nums">{detail}</p>
       </div>
       <div
         aria-label="Scenes ready"
@@ -67,10 +74,42 @@ function Making({ video }: { video: Video }) {
           <div className="h-full animate-shimmer bg-[linear-gradient(90deg,transparent_30%,var(--color-ink-faint)_50%,transparent_70%)] bg-[length:200%_100%]" />
         )}
       </div>
-      <p className="hidden text-xs leading-5 text-ink-faint sm:block">
-        This takes several minutes. You can leave this page; the video will be here when you return.
-      </p>
+      <p className="hidden text-xs leading-5 text-ink-faint sm:block">{note}</p>
     </div>
+  );
+}
+
+function Making({ video }: { video: Video }) {
+  const elapsed = useElapsed(video);
+  const total = video.scenes.length;
+  const ready = video.scenes.filter(isReady).length;
+  const time = video.started_at ? clock(elapsed) : 'Starts when the video before it is finished';
+  return (
+    <Working
+      detail={total > 0 ? `${ready} of ${total} scenes ready · ${time}` : time}
+      note="This takes several minutes. You can leave this page; the video will be here when you return."
+      ready={ready}
+      stage={video.stage}
+      total={total}
+    />
+  );
+}
+
+/** A finished video that is being rendered from its code. */
+function Rendering({ video, render }: { video: Video; render: RenderState | null }) {
+  if (!render) return null; // mostly for a moment only, too short to read anything
+  const total = video.scenes.length;
+  const waiting = render.status === 'waiting';
+  return (
+    <Working
+      detail={
+        waiting ? 'Starts when the one before it is finished' : `${render.scenes_ready} of ${total} scenes ready`
+      }
+      note="Videos are rendered from their saved code when you open them. The storyboard and the code are here already."
+      ready={render.scenes_ready}
+      stage={waiting ? 'Waiting for another video' : 'Rendering the video'}
+      total={total}
+    />
   );
 }
 
@@ -91,70 +130,81 @@ function ActivityLog({ lines }: { lines: string[] }) {
 
 function Player({
   video,
+  render,
+  position,
+  onRenderAgain,
   playerRef,
 }: {
   video: Video;
-  playerRef: Ref<HTMLVideoElement>;
+  render: RenderState | null;
+  /** Seconds into the video, to go on from after it was rendered again. */
+  position: RefObject<number>;
+  onRenderAgain: () => void;
+  playerRef: RefObject<HTMLVideoElement | null>;
 }) {
-  const own = useRef<HTMLVideoElement | null>(null);
   const [scene, setScene] = useState(0);
   const [error, setError] = useState(false);
-  const position = useRef(0);
+  const failed = render?.status === 'failed';
 
-  // The address the player was sent to is only valid for some time. Loading asks for a new one.
   const loadAgain = () => {
-    const el = own.current;
-    if (!el) return;
-    const at = position.current;
-    const playing = !el.paused;
     setError(false);
-    el.addEventListener(
-      'loadedmetadata',
-      () => {
-        el.currentTime = at;
-        if (playing) void el.play().catch(() => {});
-      },
-      { once: true },
-    );
-    el.load();
+    onRenderAgain();
+  };
+
+  const play = (seconds: number) => {
+    position.current = seconds;
+    const el = playerRef.current;
+    if (!el) return;
+    el.currentTime = seconds;
+    void el.play().catch(() => {});
   };
 
   // Attributes stay the same between updates, so the video goes on playing.
   return (
     <>
       <div className={frameClass}>
-        <video
-          aria-label={video.title ?? video.topic}
-          className="size-full"
-          controls
-          onError={() => setError(true)}
-          onSeeking={(e) => (position.current = e.currentTarget.currentTime)}
-          onTimeUpdate={(e) => {
-            position.current = e.currentTarget.currentTime;
-            const t = position.current + 0.05;
-            setScene(Math.max(0, video.scenes.findLastIndex((s) => s.start <= t)));
-          }}
-          playsInline
-          poster={thumbnailUrl(video.id)}
-          preload="metadata"
-          ref={(el) => {
-            own.current = el;
-            if (typeof playerRef === 'function') playerRef(el);
-            else if (playerRef) playerRef.current = el;
-          }}
-          src={videoUrl(video.id)}
-        >
-          <track default kind="captions" label="English" src={captionsUrl(video.id)} srcLang="en" />
-        </video>
-        {error ? (
+        {render?.status === 'ready' ? (
+          <video
+            aria-label={video.title ?? video.topic}
+            className="size-full"
+            controls
+            onError={() => setError(true)}
+            onLoadedMetadata={(e) => {
+              if (position.current > 0) e.currentTarget.currentTime = position.current;
+            }}
+            onSeeking={(e) => (position.current = e.currentTarget.currentTime)}
+            onTimeUpdate={(e) => {
+              position.current = e.currentTarget.currentTime;
+              const t = position.current + 0.05;
+              setScene(Math.max(0, video.scenes.findLastIndex((s) => s.start <= t)));
+            }}
+            playsInline
+            poster={thumbnailUrl(video.id)}
+            preload="metadata"
+            ref={playerRef}
+            src={videoUrl(video.id)}
+          >
+            <track default kind="captions" label="English" src={captionsUrl(video.id)} srcLang="en" />
+          </video>
+        ) : failed ? null : (
+          <Rendering render={render} video={video} />
+        )}
+        {error || failed ? (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-canvas px-5 text-center">
-            <p className="text-sm text-ink-soft">The video could not be loaded.</p>
+            <p className="text-sm text-ink-soft">
+              {failed ? 'The video could not be rendered.' : 'The video could not be loaded.'}
+            </p>
+            {failed && render.error ? (
+              <p className="max-h-32 max-w-md overflow-y-auto text-xs leading-5 whitespace-pre-wrap text-ink-faint wrap-anywhere">
+                {render.error}
+              </p>
+            ) : null}
             <button
               className="h-8 rounded-control border border-line px-3 text-[13px] font-medium hover:bg-raised"
               onClick={loadAgain}
               type="button"
             >
-              Load again
+              {failed ? 'Try again' : 'Load again'}
             </button>
           </div>
         ) : null}
@@ -172,12 +222,7 @@ function Player({
                     'flex w-full items-baseline gap-3 rounded-control px-2.5 py-1.5 text-left text-[13px] leading-5 transition-colors hover:bg-raised hover:text-ink',
                     i === scene ? 'bg-raised text-ink' : 'text-ink-soft',
                   )}
-                  onClick={() => {
-                    const el = own.current;
-                    if (!el) return;
-                    el.currentTime = s.start;
-                    void el.play().catch(() => {});
-                  }}
+                  onClick={() => play(s.start)}
                   type="button"
                 >
                   <span className="w-8 shrink-0 font-mono text-xs text-ink-faint tabular-nums">
@@ -201,17 +246,29 @@ function Player({
 
 export function VideoTab({
   video,
+  render,
+  position,
+  onRenderAgain,
   playerRef,
   onRetry,
 }: {
   video: Video;
-  playerRef: Ref<HTMLVideoElement>;
+  render: RenderState | null;
+  position: RefObject<number>;
+  onRenderAgain: () => void;
+  playerRef: RefObject<HTMLVideoElement | null>;
   onRetry?: () => Promise<void>;
 }) {
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-5 p-3 sm:p-5">
       {video.status === 'done' ? (
-        <Player playerRef={playerRef} video={video} />
+        <Player
+          onRenderAgain={onRenderAgain}
+          playerRef={playerRef}
+          position={position}
+          render={render}
+          video={video}
+        />
       ) : (
         <>
           <div className={frameClass}>

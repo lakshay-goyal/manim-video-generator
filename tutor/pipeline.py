@@ -15,6 +15,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 import anthropic
+import numpy as np
 
 from . import compose, planner, scene_agent, tts
 from .config import OUTPUTS_DIR, QUALITIES, TEMPLATES_DIR, Settings
@@ -102,6 +103,60 @@ def _estimated_starts(plan: VideoPlan) -> list[float]:
     return starts
 
 
+async def _narrate(scene: ScenePlan, voice: str) -> tuple[list[np.ndarray], list[float]]:
+    """The audio of each beat, and how long the beat lasts on screen."""
+    audio = [await tts.synthesize_async(b.narration, voice) for b in scene.beats]
+    return audio, [len(a) / tts.SAMPLE_RATE + BEAT_PAUSE for a in audio]
+
+
+def _clip(result: RenderResult, scene: ScenePlan, audio: list[np.ndarray]) -> compose.Clip:
+    return compose.Clip(
+        result.video,
+        [(b["start"], s.narration, a) for b, s, a in zip(result.beats, scene.beats, audio)],
+    )
+
+
+async def render(
+    plan: VideoPlan,
+    code: list[str],
+    quality: str,
+    voice: str,
+    folder: Path,
+    settings: Settings,
+    scene_ready: Callable[[], None] = lambda: None,
+) -> tuple[Path, Path]:
+    """Make a finished video again from its plan and code. Uses no model and needs no key.
+
+    Returns (final.mp4, captions.srt). The folder is laid out like a job folder.
+    """
+    renderer = Renderer(settings.max_renders, settings.render_timeout)
+
+    async def make_clip(i: int) -> compose.Clip:
+        scene = plan.scenes[i]
+        audio, durations = await _narrate(scene, voice)
+        result = await renderer.render(
+            code[i], durations, folder / "scenes" / f"{i + 1:02d}" / "final", QUALITIES[quality]
+        )
+        if not result.ok:
+            raise AgentError(f"Scene {i + 1} could not be rendered: {result.error[-300:]}")
+        scene_ready()
+        return _clip(result, scene, audio)
+
+    try:
+        async with asyncio.TaskGroup() as group:
+            tasks = [group.create_task(make_clip(i)) for i in range(len(plan.scenes))]
+    except ExceptionGroup as e:
+        raise _cause(e) from e
+    return await asyncio.to_thread(compose.compose, [t.result() for t in tasks], folder)
+
+
+def _cause(e: Exception) -> Exception:
+    """A TaskGroup wraps the first failure."""
+    while isinstance(e, ExceptionGroup):
+        e = e.exceptions[0]
+    return e
+
+
 def _fallback_code(scene: ScenePlan) -> str:
     content = {"title": scene.title, "phrases": [b.key_phrase or scene.title for b in scene.beats]}
     return f"CONTENT = {content!r}\n" + (TEMPLATES_DIR / "fallback.py").read_text()
@@ -121,10 +176,7 @@ async def run(
         progress.error = "Cancelled."
         raise
     except Exception as e:
-        # A TaskGroup wraps the first failure; show the cause.
-        while isinstance(e, ExceptionGroup):
-            e = e.exceptions[0]
-        progress.error = explain(e)
+        progress.error = explain(_cause(e))
         log(f"error: {progress.error}")
     finally:
         progress.finished = time.time()
@@ -198,10 +250,7 @@ async def _run(
                 status.state = "working"
                 # Audio first: the agent animates to the real length of each narration beat.
                 say("recording narration")
-                audio = [
-                    await tts.synthesize_async(b.narration, request.voice) for b in scene.beats
-                ]
-                durations = [len(a) / tts.SAMPLE_RATE + BEAT_PAUSE for a in audio]
+                audio, durations = await _narrate(scene, request.voice)
 
                 result: RenderResult | None = None
                 try:
@@ -237,10 +286,7 @@ async def _run(
                     status.state = "done" if current else "simplified"
                     say("agent failed, " + ("kept the old scene" if current
                                             else "used a simple text scene"))
-            return compose.Clip(
-                result.video,
-                [(b["start"], s.narration, a) for b, s, a in zip(result.beats, scene.beats, audio)],
-            )
+            return _clip(result, scene, audio)
 
         if revision:
             count = sum(c.scene is not None for c in changes)

@@ -32,7 +32,7 @@ LaTeX and a system ffmpeg are not needed.
 
 ```bash
 uv sync
-cp .env.example .env      # then put your OPENROUTER_API_KEY and R2 keys in it
+cp .env.example .env      # then put your OPENROUTER_API_KEY in it
 (cd web && npm install && npm run build)
 uv run python -m server   # http://127.0.0.1:8420
 ```
@@ -53,14 +53,29 @@ Every change makes a new version. **History**, above the video, lists them with 
 
 ## Where data is kept
 
-| What | Where |
-|---|---|
-| Chats, messages, video details and file paths | Postgres |
-| Videos, captions, thumbnails, plans, logs, scene code | Cloudflare R2, or a storage container without R2 keys |
+Everything is in Postgres. Videos are not stored: a video is rendered again from its code when someone opens it.
 
-With Docker running, `python -m server` starts what it needs from `docker-compose.yml`: Postgres on port 8422 and, without R2, the storage container on port 8421. Both are open to this computer only. Their data is in the Docker volumes `manim-tutor_db` and `manim-tutor_storage`; it survives restarts and `docker compose down`, but `docker compose down -v` deletes it.
+| Table | What |
+|---|---|
+| `chats`, `messages` | The conversations |
+| `videos` | Title, settings, status and scenes of each video |
+| `video_sources` | What a finished video is rendered from: the plan (storyboard) and the Manim code of every scene. Also its log and a small thumbnail |
+
+Opening a video, or an older version in **History**, reads its plan and code from Postgres, records the narration again with the local voice model, renders the scenes and joins them. This uses no model on OpenRouter and costs nothing but time. The storyboard and the code can be read meanwhile. Videos are rendered one after the other.
+
+A browser asks for a video in pieces and again whenever it seeks, so the 20 videos watched last (`KEEP_RENDERED`) stay in a temporary folder until the server stops. A video that was just made is among them.
+
+Old code is drawn with the current `tutor/kit/tutorkit.py`. When you change the kit, keep what stored scenes use working, or they will look different or fail to render.
+
+While a video is being made its files are in `outputs/`; they are removed once its code is saved, and kept if it fails.
+
+To bring in videos made with the command line, run `uv run python -m server.import_outputs` and restart the server; it copies their plans and code and leaves `outputs/` as it is.
+
+Run one server per database: chats are held in memory while it runs.
 
 ### Postgres
+
+With Docker running, `python -m server` starts Postgres from `docker-compose.yml` on port 8422, open to this computer only. Its data is in the Docker volume `manim-tutor_db`; it survives restarts and `docker compose down`, but `docker compose down -v` deletes it.
 
 To use another server, set `DATABASE_URL` in `.env`. Tables are created at the start; see `server/schema.sql`.
 
@@ -69,23 +84,6 @@ docker compose exec db psql -U tutor                       # look around
 docker compose exec -T db pg_dump -U tutor > backup.sql    # back up
 ```
 
-### Cloudflare R2
-
-1. In the Cloudflare dashboard, open **R2** and create a bucket. Leave it private.
-2. Under **Manage API tokens**, create a token with **Object Read & Write** on that bucket.
-3. Put the account ID, both keys and the bucket name in `.env` (`R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`).
-4. If you made lessons before that, run `uv run python -m server.copy_to_r2`. Until then their videos do not play, because the app looks for them in R2.
-
-```
-videos/<video>/final.mp4  captions.vtt  thumbnail.jpg  plan.json  log.txt  scenes/01.py ...
-```
-
-The browser plays videos straight from storage through links that expire. While a video is being made its files are in `outputs/`; they are removed once it is saved, and kept if it fails.
-
-To bring in videos made with the command line, run `uv run python -m server.import_outputs` and restart the server; it copies them and leaves `outputs/` as it is.
-
-Run one server per database: chats are held in memory while it runs.
-
 ## Where things are
 
 | Path | What |
@@ -93,8 +91,8 @@ Run one server per database: chats are held in memory while it runs.
 | `web/` | React app (Vite, Tailwind). Colours and fonts are in `web/src/index.css` |
 | `server/` | FastAPI: chats, live updates, video jobs. `schemas.py` is the API contract, mirrored in `web/src/lib/types.ts` |
 | `server/tutor_chat.py` | The tutor in the chat; decides between a text answer, a new video and a change |
-| `server/database.py`, `server/schema.sql` | Chats, messages and video details in Postgres |
-| `server/storage.py` | Video files in R2, or the storage container when R2 is not set up |
+| `server/database.py`, `server/schema.sql` | Everything that is kept, in Postgres |
+| `server/renders.py` | Renders a video from its stored code when someone opens it |
 | `tutor/planner.py`, `tutor/skills/planner.md` | Master agent and its instructions |
 | `tutor/skills/revise.md` | How the master agent changes the plan of a finished video |
 | `tutor/skills/plan_critic.md` | What the plan critic looks for |
@@ -121,4 +119,4 @@ The server has no login and listens only on this computer. Put it behind authent
 
 ## Tests
 
-`uv run pytest -n 4` renders every template and runs the whole pipeline against local stand-ins for OpenRouter and R2. No keys are needed. The server tests use throwaway databases in the Postgres container and are skipped without Docker. `cd web && npm run build` type checks the interface.
+`uv run pytest -n 4` renders every template and runs the whole pipeline against a local stand-in for OpenRouter. No keys are needed. The server tests use throwaway databases in the Postgres container and are skipped without Docker. `cd web && npm run build` type checks the interface.

@@ -9,4 +9,3 @@ media/
 .DS_Store
 node_modules/
 web/dist/
-/data/

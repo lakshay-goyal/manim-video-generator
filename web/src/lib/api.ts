@@ -1,4 +1,4 @@
-import type { AppConfig, Chat, ChatSummary, Message, Options } from './types';
+import type { AppConfig, Chat, ChatSummary, Message, Options, RenderState } from './types';
 
 export class ApiError extends Error {
   constructor(
@@ -49,10 +49,13 @@ export const api = {
   cancel: async (id: string) => void (await request(`/chats/${id}/cancel`, { method: 'POST' })),
   rename: (id: string, title: string) => json<ChatSummary>(`/chats/${id}`, 'PATCH', { title }),
   remove: async (id: string) => void (await request(`/chats/${id}`, { method: 'DELETE' })),
+  /** Has a finished video rendered, unless it is, and tells how far it is. */
+  render: (videoId: string) => json<RenderState>(`/videos/${videoId}/render`, 'POST'),
   sceneCode: async (videoId: string, scene: number) =>
     (await request(`/videos/${videoId}/scenes/${scene}/code`)).text(),
 };
 
+/** The video, its download and its captions exist while `render` says 'ready'. */
 export const videoUrl = (id: string) => `/api/videos/${id}/video`;
 export const downloadUrl = (id: string) => `/api/videos/${id}/video?download=1`;
 export const captionsUrl = (id: string) => `/api/videos/${id}/captions`;

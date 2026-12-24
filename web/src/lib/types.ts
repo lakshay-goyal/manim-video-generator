@@ -58,6 +58,13 @@ export type Video = {
   error: string | null;
 };
 
+/** Videos are not stored. A finished one is rendered from its code when someone watches it. */
+export type RenderState = {
+  status: 'waiting' | 'rendering' | 'ready' | 'failed';
+  scenes_ready: number;
+  error: string | null;
+};
+
 export type Message = {
   id: string;
   role: 'user' | 'assistant';
@@ -102,7 +109,6 @@ export type ChatSummary = {
 export type Choice = { value: string; label: string };
 
 export type AppConfig = {
-  storage: 'r2' | 'docker' | 'folder';
   /** Why videos cannot be made right now, e.g. a missing API key. */
   problem: string | null;
   levels: Choice[];

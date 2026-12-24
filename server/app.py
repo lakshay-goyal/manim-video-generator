@@ -13,13 +13,13 @@ from fastapi import Depends, FastAPI, HTTPException, Path, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
-from starlette.responses import RedirectResponse
 
 from tutor.config import QUALITIES, ROOT
 from tutor.tts import VOICES
 
 from .chats import Busy, ChatService, StoreError, problem
 from .database import Database
+from .renders import CAPTIONS, VIDEO
 from .schemas import (
     AppConfig,
     Chat,
@@ -30,13 +30,14 @@ from .schemas import (
     Level,
     Options,
     RenameChat,
+    RenderState,
     SendMessage,
     Video,
 )
-from .storage import Store
 
 DIST = ROOT / "web" / "dist"
-FOREVER = {"Cache-Control": "private, max-age=31536000, immutable"}  # a video never changes
+FOREVER = {"Cache-Control": "private, max-age=31536000, immutable"}
+CHECK = {"Cache-Control": "no-cache"}  # rendered again, a video can differ in a few bytes
 
 Id = Annotated[str, Path(pattern=r"^[0-9a-f]{32}$")]
 
@@ -74,8 +75,8 @@ def _choices(values) -> list[Choice]:
     return [Choice(value=v, label=v[0].upper() + v[1:]) for v in values]
 
 
-def create_app(store: Store, database: Database) -> FastAPI:
-    service = ChatService(store, database)
+def create_app(database: Database) -> FastAPI:
+    service = ChatService(database)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -118,18 +119,17 @@ def create_app(store: Store, database: Database) -> FastAPI:
     async def store_failed(request: Request, error: StoreError) -> JSONResponse:
         return JSONResponse({"detail": str(error)}, 503)
 
-    async def stored(key: str, media_type: str) -> Response:
-        data = await asyncio.to_thread(service.store.get, key)
-        if data is None:
-            raise HTTPException(404, "This file does not exist.")
-        return Response(data, media_type=media_type, headers=FOREVER)
+    def rendered(video: Video, file: str, media_type: str, name: str | None = None) -> Response:
+        path = service.renders.path(video.id, file)
+        if not path:
+            raise HTTPException(404, "This video is not rendered at the moment. Open it again.")
+        return FileResponse(path, media_type=media_type, filename=name, headers=CHECK)
 
     # Routes that touch chats are async on purpose: chats belong to the event loop's thread.
 
     @app.get("/api/config")
     async def config() -> AppConfig:
         return AppConfig(
-            storage=service.store.kind,
             problem=problem(),
             levels=_choices(get_args(Level)),
             qualities=_choices(QUALITIES),
@@ -184,29 +184,35 @@ def create_app(store: Store, database: Database) -> FastAPI:
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
+    @app.post("/api/videos/{video_id}/render")
+    async def render(video: TheVideo) -> RenderState:
+        """Have the video rendered, unless it is. Ask until the status is ready or failed."""
+        return service.renders.ask(video)
+
     @app.get("/api/videos/{video_id}/video")
     async def video_file(video: TheVideo, download: bool = False) -> Response:
-        key = f"videos/{video.id}/final.mp4"
         name = f"{video.title or 'video'}.mp4" if download else None
-        if link := await asyncio.to_thread(service.store.url, key, name):
-            # The link expires, so the browser must ask here again next time.
-            return RedirectResponse(link, 302, headers={"Cache-Control": "no-store"})
-        path = await asyncio.to_thread(service.store.path, key)
-        if not path:
-            raise HTTPException(404, "This file does not exist.")
-        return FileResponse(path, media_type="video/mp4", filename=name)
+        return rendered(video, VIDEO, "video/mp4", name)
 
     @app.get("/api/videos/{video_id}/captions")
     async def captions(video: TheVideo) -> Response:
-        return await stored(f"videos/{video.id}/captions.vtt", "text/vtt; charset=utf-8")
+        return rendered(video, CAPTIONS, "text/vtt; charset=utf-8")
 
     @app.get("/api/videos/{video_id}/thumbnail")
     async def thumbnail(video: TheVideo) -> Response:
-        return await stored(f"videos/{video.id}/thumbnail.jpg", "image/jpeg")
+        data = await asyncio.to_thread(database.thumbnail, video.id)
+        if data is None:
+            raise HTTPException(404, "This video has no thumbnail.")
+        return Response(data, media_type="image/jpeg", headers=FOREVER)
 
     @app.get("/api/videos/{video_id}/scenes/{number}/code")
     async def scene_code(video: TheVideo, number: Annotated[int, Path(ge=1, le=99)]) -> Response:
-        return await stored(f"videos/{video.id}/scenes/{number:02d}.py", "text/plain; charset=utf-8")
+        source = await asyncio.to_thread(database.source, video.id)
+        if source is None or number > len(source.code):
+            raise HTTPException(404, "This scene does not exist.")
+        return Response(
+            source.code[number - 1], media_type="text/plain; charset=utf-8", headers=FOREVER
+        )
 
     @app.get("/{path:path}", include_in_schema=False)
     async def page(path: str) -> Response:

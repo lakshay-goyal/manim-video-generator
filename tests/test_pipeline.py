@@ -252,6 +252,28 @@ def test_change_touches_only_its_scene(api):
 
 
 @pytest.mark.render
+def test_finished_video_is_rendered_again_without_a_model(api, tmp_path, monkeypatch):
+    monkeypatch.delenv("OPENROUTER_API_KEY")
+    video = revise()
+    ready = []
+
+    def render(code):
+        return asyncio.run(pipeline.render(
+            video.plan, code, REQUEST.quality, REQUEST.voice, tmp_path / "again", Settings(),
+            lambda: ready.append(1)))
+
+    final, captions = render(video.code)
+    assert len(ready) == 2 and not api.seen
+    with av.open(str(final)) as c:
+        assert {s.type for s in c.streams} == {"video", "audio"}
+        assert abs(c.duration / av.time_base - (6 * 3.6 + 2 * 0.4)) < 0.8
+    assert "00:00:00,000 -->" in captions.read_text()
+
+    with pytest.raises(AgentError, match="Scene 2 could not be rendered: .*import of 'os'"):
+        render([video.code[0], "import os"])
+
+
+@pytest.mark.render
 def test_change_that_cannot_be_made_is_an_error(api):
     api.plans = [change((1, None, ""), (None, scene("Refused scene", "recap", 2), ""))]
     p = asyncio.run(pipeline.run(revise(), settings=Settings()))

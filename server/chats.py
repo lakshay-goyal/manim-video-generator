@@ -14,14 +14,13 @@ from typing import Literal
 from tutor import pipeline
 from tutor.config import Settings
 from tutor.llm import AgentError, explain, make_client
-from tutor.models import VideoPlan
 
 from . import tutor_chat
 from .database import Database
 from .jobs import VideoJob, remove_folder
 from .publish import publish, scene_starts
+from .renders import Renders
 from .schemas import Chat, ChatSummary, Message, Options, Video
-from .storage import Store
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -30,7 +29,7 @@ POLL_SECONDS = 0.5  # how often a running video is looked at
 PUSH_SECONDS = 0.1  # shortest time between two updates to one page
 PING_SECONDS = 15
 SAVE_AGAIN_SECONDS = 2  # first pause after a failed save; it doubles up to a minute
-CLOSE_SECONDS = 20  # for finished videos to reach the store when the server stops
+CLOSE_SECONDS = 20  # for finished videos to reach the database when the server stops
 
 
 class Busy(Exception):
@@ -38,7 +37,7 @@ class Busy(Exception):
 
 
 class StoreError(Exception):
-    """The store or the database refused a change that the user asked for."""
+    """The database refused a change that the user asked for."""
 
 
 def is_busy(message: Message) -> bool:
@@ -104,9 +103,9 @@ class _Page:
 
 
 class ChatService:
-    def __init__(self, store: Store, database: Database):
-        self.store = store  # files of videos
-        self.database = database  # everything else
+    def __init__(self, database: Database):
+        self.database = database
+        self.renders = Renders(database, self._measured)
         self._chats: dict[str, Chat] = {}
         self._pages: dict[str, set[_Page]] = {}
         self._locks: dict[str, asyncio.Lock] = {}
@@ -162,6 +161,7 @@ class ChatService:
             await asyncio.wait(self._background, timeout=15)
         for chat_id in self._unsaved:
             logger.warning("Chat %s could not be saved before the server stopped.", chat_id)
+        await self.renders.close()
 
     # ---- reading
 
@@ -172,11 +172,14 @@ class ChatService:
         return sorted(map(summarize, self._chats.values()), key=lambda s: -s.updated_at)
 
     def finished_video(self, video_id: str) -> Video | None:
+        found = self._find(video_id)
+        return found[1].video if found and found[1].video.status == "done" else None
+
+    def _find(self, video_id: str) -> tuple[Chat, Message] | None:
         for chat in self._chats.values():
             for message in chat.messages:
-                video = message.video
-                if video and video.id == video_id and video.status == "done":
-                    return video
+                if message.video and message.video.id == video_id:
+                    return chat, message
         return None
 
     async def events(self, chat: Chat) -> AsyncIterator[str]:
@@ -284,19 +287,16 @@ class ChatService:
         self._push(chat)  # its pages see that it is gone and end
 
     async def _delete(self, chat: Chat) -> None:
-        def remove() -> None:
-            for message in chat.messages:
-                if message.video:
-                    self.store.delete_prefix(f"videos/{message.video.id}/")
-            self.database.delete(chat.id)
-
         async with self._lock(chat):
             self._chats.pop(chat.id, None)  # a save that comes later does nothing
             try:
-                await asyncio.to_thread(remove)
+                await asyncio.to_thread(self.database.delete, chat)
             except Exception:
                 self._chats[chat.id] = chat
                 raise
+            for message in chat.messages:
+                if message.video:
+                    await self.renders.forget(message.video.id)
             for folder in self._unsaved.pop(chat.id, {}).values():
                 await asyncio.to_thread(remove_folder, folder)
 
@@ -415,20 +415,15 @@ class ChatService:
 
     def _revision(self, base: Video, video: Video) -> pipeline.Revision:
         """The change that `video` stands for, with the stored plan and code of `base`."""
-
-        def read(name: str) -> str:
-            data = self.store.get(f"videos/{base.id}/{name}")
-            if data is None:
-                raise AgentError("The files of that version are missing, so it cannot be changed.")
-            return data.decode()
-
-        plan = VideoPlan.model_validate_json(read("plan.json"))
+        source = self.database.source(base.id)
+        if source is None:
+            raise AgentError("The code of that version is missing, so it cannot be changed.")
         return pipeline.Revision(
             original=pipeline.Request(
                 base.topic, base.level, base.minutes, base.quality, base.voice
             ),
-            plan=plan,
-            code=[read(f"scenes/{n:02d}.py") for n in range(1, len(plan.scenes) + 1)],
+            plan=source.plan,
+            code=source.code,
             change=video.change,
             quality=video.quality,
             voice=video.voice,
@@ -462,7 +457,7 @@ class ChatService:
                 video.stage = "Saving the video"
                 self._push(chat, message)
                 upload = self._spawn(
-                    asyncio.to_thread(publish, self.store, video.id, progress.job, job.lines)
+                    asyncio.to_thread(self._publish, video.id, progress.job, job.lines)
                 )
                 try:
                     video.duration = await asyncio.shield(upload)
@@ -472,7 +467,7 @@ class ChatService:
                         f"The video was made but could not be saved. {explain(e)} "
                         f"Its files are still in {progress.job}."
                     )
-                    await self._remove_files(video)
+                    await self._remove_source(video)
                 else:
                     self._set_starts(video, await asyncio.to_thread(scene_starts, progress.job))
             video.finished_at = time.time()
@@ -509,7 +504,7 @@ class ChatService:
             return
         if upload:
             await asyncio.wait([upload])
-            await self._remove_files(video)
+            await self._remove_source(video)
         if why != "failed":
             await asyncio.to_thread(remove_folder, folder)
 
@@ -520,12 +515,32 @@ class ChatService:
             for scene, start in zip(video.scenes, starts, strict=True):
                 scene.start = start
 
-    async def _remove_files(self, video: Video) -> None:
-        """Take back a partial or unwanted upload."""
+    def _publish(self, video_id: str, job: Path, log: list[str]) -> float:
+        duration = publish(self.database, video_id, job, log)
+        with contextlib.suppress(OSError):  # then it is rendered again when it is watched
+            self.renders.add(video_id, job)
+        return duration
+
+    def _measured(self, video: Video, starts: list[float] | None, duration: float) -> None:
+        """A later render can be a little longer or shorter, for example with a newer drawing kit."""
+        found = self._find(video.id)
+        if not found:
+            return
+        before = video.model_copy(deep=True)
+        self._set_starts(video, starts)
+        video.duration = duration
+        if video != before:
+            chat, message = found
+            self._push(chat, message)
+            self._save_soon(chat)
+
+    async def _remove_source(self, video: Video) -> None:
+        """Take back what was stored of an unwanted video."""
+        await self.renders.forget(video.id)
         try:
-            await asyncio.to_thread(self.store.delete_prefix, f"videos/{video.id}/")
+            await asyncio.to_thread(self.database.delete_source, video.id)
         except Exception as e:
-            logger.warning("Stored files of video %s remain: %s", video.id, explain(e))
+            logger.warning("The code of video %s remains stored: %s", video.id, explain(e))
 
     def _show_progress(self, chat: Chat, message: Message, video: Video, job: VideoJob) -> None:
         planned = video.title is not None
@@ -555,7 +570,7 @@ class ChatService:
                 state = _without_notices(chat, pending).model_copy(deep=True)
                 await asyncio.to_thread(self.database.save, state)
                 self._mark_saved(chat, pending)
-            for folder in pending.values():  # what is worth keeping of it is in the store
+            for folder in pending.values():  # what is worth keeping of it is stored
                 await asyncio.to_thread(remove_folder, folder)
 
         await self._finish(write())

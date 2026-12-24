@@ -6,11 +6,10 @@ import pytest
 from conftest import same
 from psycopg import errors
 
-from server.copy_to_r2 import copy
 from server.database import Database
 from server.schemas import BeatView, Chat, Message, Options, SceneView, Video
-from server.storage import LocalStore
 from tutor.llm import AgentError
+from tutor.models import VideoPlan
 
 
 def make_chat():
@@ -41,7 +40,7 @@ def test_chat_comes_back_as_it_was(database):
     assert same(loaded[chat.id], chat) and same(loaded[other.id], other)
 
     assert database.has(chat.id)
-    database.delete(chat.id)
+    database.delete(chat)
     assert not database.has(chat.id) and [c.id for c in database.load()] == [other.id]
     with database._cursor() as cursor:
         assert cursor.execute("SELECT count(*) AS n FROM messages").fetchone()["n"] == 4
@@ -68,17 +67,37 @@ def test_database_from_before_versions_is_extended(database):
         again.close()
 
 
-def test_paths_are_stored_for_finished_videos(database):
+def test_database_from_when_videos_were_files(database):
     chat = make_chat()
-    video = chat.messages[1].video
-    for status, path in (("running", None), ("done", f"videos/{video.id}/final.mp4")):
-        video.status = status
-        database.save(chat)
-        with database._cursor() as cursor:
-            row = cursor.execute("SELECT * FROM videos").fetchone()
-        assert row["video_path"] == path
-    assert row["thumbnail_path"].endswith("/thumbnail.jpg")
-    assert row["captions_path"].endswith("/captions.vtt")
+    database.save(chat)
+    with database._cursor() as cursor:
+        cursor.execute("DROP TABLE video_sources")
+        cursor.execute("ALTER TABLE videos ADD COLUMN video_path text, "
+                       "ADD COLUMN captions_path text, ADD COLUMN thumbnail_path text")
+    database.check()
+    assert same(database.load()[0], chat)
+    assert database.source(chat.current_video) is None
+    assert database.thumbnail(chat.current_video) is None
+
+
+def test_source_comes_back_and_goes_with_its_chat(database):
+    chat, other = make_chat(), make_chat()
+    plan = VideoPlan(title="Tides π", audience="all", objectives=["Know"], recurring_elements=[],
+                     scenes=[])
+    for c in (chat, other):
+        database.save(c)
+        database.save_source(c.current_video, plan, ["old"], "", b"")
+    code = ["a = 'π'\n\tb", 'c = "\\n{x}"']
+    database.save_source(chat.current_video, plan, code, "a\0b", b"\xff\xd8\0")
+    source = database.source(chat.current_video)
+    assert (source.plan, source.code) == (plan, code)
+    assert database.thumbnail(chat.current_video) == b"\xff\xd8\0"
+
+    database.delete(chat)
+    assert database.source(chat.current_video) is None
+    assert database.source(other.current_video).code == ["old"]
+    database.delete_source(other.current_video)
+    assert database.source(other.current_video) is None
 
 
 def test_save_is_all_or_nothing(database):
@@ -110,7 +129,7 @@ def test_invalid_chat_is_skipped(database):
 
 def test_programs_can_start_at_the_same_time(database):
     with database._cursor() as cursor:
-        cursor.execute("DROP TABLE chats, messages, videos")
+        cursor.execute("DROP TABLE chats, messages, videos, video_sources")
     others = [Database(database._url) for _ in range(6)]
     with ThreadPoolExecutor(6) as pool:
         list(pool.map(Database.check, others))
@@ -136,12 +155,3 @@ def test_bad_address_is_explained(url, words):
     with pytest.raises(AgentError, match=words) as e:
         Database(url).check()
     assert "sekret" not in str(e.value)
-
-
-def test_files_are_copied_once(tmp_path):
-    here, there = LocalStore(tmp_path / "a"), LocalStore(tmp_path / "b")
-    here.put("videos/v/final.mp4", b"1", "video/mp4")
-    here.put("videos/v/scenes/01.py", b"2", "text/plain")
-    assert copy(here, there) == 2
-    assert there.get("videos/v/final.mp4") == b"1"
-    assert copy(here, there) == 0

@@ -125,8 +125,15 @@ class Choice(BaseModel):
     label: str
 
 
+class RenderState(BaseModel):
+    """Videos are not stored. A finished one is rendered from its code when someone watches it."""
+
+    status: Literal["waiting", "rendering", "ready", "failed"]
+    scenes_ready: int = 0
+    error: str | None = None
+
+
 class AppConfig(BaseModel):
-    storage: Literal["r2", "docker", "folder"]
     problem: str | None  # why videos cannot be made right now, e.g. a missing API key
     levels: list[Choice]
     qualities: list[Choice]

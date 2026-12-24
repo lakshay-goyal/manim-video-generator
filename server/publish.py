@@ -1,26 +1,21 @@
-"""Copies a finished job folder of the tutor into the store."""
+"""Copies what is worth keeping of a finished job folder of the tutor into the database."""
 
 from __future__ import annotations
 
 import io
 import json
 import re
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import av
 from PIL import Image
 
 from tutor.compose import video_duration
+from tutor.models import VideoPlan
 
-from .storage import Store
+from .database import Database
 
 THUMBNAIL_WIDTH = 640
-CONTENT_TYPES = {
-    "mp4": "video/mp4", "vtt": "text/vtt; charset=utf-8", "jpg": "image/jpeg",
-    "json": "application/json", "txt": "text/plain; charset=utf-8",
-    "py": "text/plain; charset=utf-8",
-}
 
 
 def to_vtt(srt: str) -> str:
@@ -71,29 +66,13 @@ def scene_starts(job: Path) -> list[float] | None:
     return starts or None
 
 
-def publish(store: Store, video_id: str, job: Path, log: list[str]) -> float:
-    """Upload what is worth keeping of a finished job. Returns the seconds of video."""
+def publish(database: Database, video_id: str, job: Path, log: list[str]) -> float:
+    """Store what a finished job can be rendered from again. Returns the seconds of video."""
+    plan = VideoPlan.model_validate_json((job / "plan.json").read_text("utf-8"))
+    code = [
+        (job / "scenes" / f"{n:02d}" / "final" / "scene.py").read_text("utf-8")
+        for n in range(1, len(plan.scenes) + 1)
+    ]
     video = job / "final.mp4"
-    small = {
-        "captions.vtt": to_vtt((job / "captions.srt").read_text("utf-8")).encode(),
-        "thumbnail.jpg": thumbnail(video),
-        "plan.json": (job / "plan.json").read_bytes(),
-        "log.txt": "\n".join(log).encode(),
-    }
-    for code in (job / "scenes").glob("[0-9]*/final/scene.py"):
-        small[f"scenes/{code.parent.parent.name}.py"] = code.read_bytes()
-
-    root = f"videos/{video_id}"
-    with ThreadPoolExecutor(8) as pool:
-        uploads = [
-            pool.submit(store.put_file, f"{root}/final.mp4", video, CONTENT_TYPES["mp4"]),
-            *(
-                pool.submit(
-                    store.put, f"{root}/{name}", data, CONTENT_TYPES[name.rpartition(".")[2]]
-                )
-                for name, data in small.items()
-            ),
-        ]
-    for upload in uploads:
-        upload.result()
+    database.save_source(video_id, plan, code, "\n".join(log), thumbnail(video))
     return video_duration(video)

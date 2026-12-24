@@ -38,11 +38,17 @@ CREATE TABLE IF NOT EXISTS videos (
     started_at     timestamptz,
     finished_at    timestamptz,
     duration       double precision,
-    error          text,
-    -- Where the files are in R2 or the storage container; null until the video is finished.
-    video_path     text,
-    captions_path  text,
-    thumbnail_path text
+    error          text
+);
+
+-- What a finished video is rendered from. The video itself is not stored anywhere.
+-- There is no foreign key, because this is written before the row in videos is sure to exist.
+CREATE TABLE IF NOT EXISTS video_sources (
+    video_id  uuid PRIMARY KEY,
+    plan      jsonb NOT NULL,   -- the storyboard: tutor.models.VideoPlan
+    code      text[] NOT NULL,  -- Manim code of each scene, in order
+    log       text NOT NULL,
+    thumbnail bytea NOT NULL    -- JPEG
 );
 
 -- Versions of a video.
@@ -51,3 +57,8 @@ ALTER TABLE messages ADD COLUMN IF NOT EXISTS video_id uuid;  -- on screen when 
 ALTER TABLE videos ADD COLUMN IF NOT EXISTS based_on uuid;  -- the version it was made from
 ALTER TABLE videos ADD COLUMN IF NOT EXISTS change text;  -- what was asked for
 ALTER TABLE videos ADD COLUMN IF NOT EXISTS summary text;  -- what is different
+
+-- From when the videos were stored as files.
+ALTER TABLE videos DROP COLUMN IF EXISTS video_path;
+ALTER TABLE videos DROP COLUMN IF EXISTS captions_path;
+ALTER TABLE videos DROP COLUMN IF EXISTS thumbnail_path;

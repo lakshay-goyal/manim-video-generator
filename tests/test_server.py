@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import shutil
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,10 +16,9 @@ from conftest import same
 
 from server import app as server_app
 from server import chats as server_chats
-from server import tutor_chat
+from server import renders, tutor_chat
 from server.__main__ import Server
 from server.schemas import Chat, Message, Options, Video
-from server.storage import LocalStore
 from tutor import pipeline
 from tutor.llm import AgentError
 from tutor.models import VideoPlan
@@ -106,11 +106,12 @@ def clip(tmp_path_factory):
 
 
 class Studio:
-    """Stands in for pipeline.run. `hold` keeps it at work until released."""
+    """Stands in for pipeline.run and pipeline.render. `hold` keeps them at work until released."""
 
     def __init__(self, outputs, clip):
         self.outputs, self.clip = outputs, clip
         self.requests, self.errors, self.cancelled = [], [], 0
+        self.renders, self.length = [], 1.25  # of a scene, when it is rendered again
         self.hold = threading.Event()
         self.hold.set()
 
@@ -142,11 +143,31 @@ class Studio:
             self.cancelled += 1
             raise
 
+    async def render(self, plan, code, quality, voice, folder, settings, scene_ready):
+        self.renders.append((plan, code, quality, voice))
+        try:
+            for n in range(1, len(code) + 1):
+                final = folder / "scenes" / f"{n:02d}" / "final"
+                final.mkdir(parents=True)
+                (final / "report.json").write_text(json.dumps({"duration": self.length}))
+                scene_ready()
+                while not self.hold.is_set():
+                    await asyncio.sleep(0.01)
+            if self.errors:
+                raise AgentError(self.errors.pop())
+        except asyncio.CancelledError:
+            self.cancelled += 1
+            raise
+        (folder / "captions.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nAgain\n")
+        (folder / "final.mp4").write_bytes(self.clip.read_bytes())
+        return folder / "final.mp4", folder / "captions.srt"
+
 
 class Site:
-    def __init__(self, store, database):
-        self.store, self.database = store, database
-        self.app = server_app.create_app(store, database)
+    def __init__(self, database):
+        self.database = database
+        self.app = server_app.create_app(database)
+        self.renders = self.app.state.service.renders
         self.server = Server(uvicorn.Config(
             self.app, port=0, log_level="warning", timeout_graceful_shutdown=5))
         self.thread = threading.Thread(target=self.server.run, daemon=True)
@@ -175,6 +196,20 @@ class Site:
     def saved(self, chat_id):
         chats = {c.id: c for c in self.database.load()}
         return chats[chat_id].model_dump() if chat_id in chats else None
+
+    def render(self, video_id):
+        """One request of a page that waits for the video."""
+        r = self.http.post(f"/api/videos/{video_id}/render")
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    def rendered(self, video_id):
+        """The state at the end."""
+        return until(lambda: (s := self.render(video_id))["status"] in ("ready", "failed") and s)
+
+    def sources(self):
+        with self.database._cursor() as cursor:
+            return [r["video_id"].hex for r in cursor.execute("SELECT video_id FROM video_sources")]
 
     def stop(self):
         self.server.handle_exit(2, None)
@@ -211,13 +246,14 @@ def studio(monkeypatch, tmp_path, clip):
     studio = Studio(outputs, clip)
     monkeypatch.setattr(pipeline, "OUTPUTS_DIR", outputs)
     monkeypatch.setattr(pipeline, "run", studio.run)
+    monkeypatch.setattr(pipeline, "render", studio.render)
     monkeypatch.setattr(server_chats, "POLL_SECONDS", 0.03)
     return studio
 
 
 @pytest.fixture
-def site(router, studio, tmp_path, database):
-    site = Site(LocalStore(tmp_path / "store"), database)
+def site(router, studio, database):
+    site = Site(database)
     yield site
     studio.hold.set()
     site.stop()
@@ -241,11 +277,12 @@ def test_prompt_becomes_a_stored_video(site, router, studio):
     chat = until(lambda: (c := site.saved(chat_id)) and not_busy(c) and c)
     assert chat["title"] == PLAN.title
     assert same(Message(**chat["messages"][-1]), Message(**message))
-    until(lambda: not list(studio.outputs.iterdir()))  # the store has it all now
+    until(lambda: not list(studio.outputs.iterdir()))  # the database has it all now
 
     [summary] = site.http.get("/api/chats").json()["chats"]
     assert (summary["video_id"], summary["video_count"]) == (video["id"], 1)
     files = f"/api/videos/{video['id']}"
+    assert site.render(video["id"])["status"] == "ready" and not studio.renders  # it was just made
     assert "Hi &lt;b&gt;" in site.http.get(f"{files}/captions").text
     assert site.http.get(f"{files}/captions").headers["content-type"].startswith("text/vtt")
     assert site.http.get(f"{files}/thumbnail").content.startswith(b"\xff\xd8")
@@ -360,9 +397,9 @@ def test_failed_change_leaves_the_video_as_it_was(site, router, studio):
     again = site.last(chat_id)["video"]
     assert (again["status"], again["based_on"]) == ("done", first)
 
-    site.store.delete_prefix(f"videos/{again['id']}/")
+    site.database.delete_source(again["id"])
     lost = send(site, chat_id, "Red Moon")["video"]
-    assert lost["status"] == "failed" and "files of that version are missing" in lost["error"]
+    assert lost["status"] == "failed" and "code of that version is missing" in lost["error"]
     assert len(studio.requests) == 3
 
 
@@ -477,21 +514,20 @@ def test_failed_video_keeps_its_folder_and_can_be_retried(site, router, studio):
 
 def test_storage_trouble_is_reported(site, router, studio, monkeypatch):
     def refuse(*args):
-        raise AgentError("R2 rejected the keys.")
+        raise AgentError("The disk is full.")
 
     router.script = [VIDEO]
-    monkeypatch.setattr(site.store, "put_file", refuse)
+    monkeypatch.setattr(site.database, "save_source", refuse)
     video = site.last(site.new())["video"]
     assert video["status"] == "failed"
-    assert "could not be saved. R2 rejected the keys." in video["error"]
+    assert "could not be saved. The disk is full." in video["error"]
     assert (studio.outputs / "job1").exists()
-    until(lambda: not site.store.list("videos/"))  # nothing half uploaded stays
 
     save = site.database.save
     monkeypatch.setattr(site.database, "save", refuse)
     chat_id = site.new()
     message = site.last(chat_id)
-    assert message["status"] == "failed" and "R2 rejected the keys." in message["error"]
+    assert message["status"] == "failed" and "The disk is full." in message["error"]
     assert len(router.seen) == 1  # nothing is paid for that cannot be kept
     r = site.http.patch(f"/api/chats/{chat_id}", json={"title": "New"})
     assert r.status_code == 503 and site.chat(chat_id)["title"] != "New"
@@ -573,8 +609,8 @@ def test_unsaved_video_stays_done_and_is_saved_later(site, router, studio, monke
     assert not site.app.state.service._unsaved and not site.app.state.service._savers
 
 
-def test_unsaved_answer_is_saved_on_shutdown(router, studio, tmp_path, database, monkeypatch):
-    site = Site(LocalStore(tmp_path / "store"), database)
+def test_unsaved_answer_is_saved_on_shutdown(router, studio, database, monkeypatch):
+    site = Site(database)
     flaky = Flaky(site.database, monkeypatch)
     monkeypatch.setattr(server_chats, "SAVE_AGAIN_SECONDS", 60)
     gate = threading.Event()
@@ -592,7 +628,7 @@ def test_unsaved_answer_is_saved_on_shutdown(router, studio, tmp_path, database,
 
 @pytest.mark.parametrize("in_time", [True, False])
 def test_stopping_while_a_video_is_saved_loses_nothing(
-    router, studio, tmp_path, database, monkeypatch, in_time
+    router, studio, database, monkeypatch, in_time
 ):
     publish, started, go = server_chats.publish, threading.Event(), threading.Event()
 
@@ -604,14 +640,14 @@ def test_stopping_while_a_video_is_saved_loses_nothing(
     monkeypatch.setattr(server_chats, "publish", slow)
     if not in_time:
         monkeypatch.setattr(server_chats, "CLOSE_SECONDS", 0.1)
-    site = Site(LocalStore(tmp_path / "store"), database)
+    site = Site(database)
     router.script = [VIDEO]
     chat_id = site.new()
     assert started.wait(5)
     threading.Timer(0.6, go.set).start()
     site.stop()
     video = site.saved(chat_id)["messages"][-1]["video"]
-    assert site.store.list(f"videos/{video['id']}/")
+    assert site.sources() == [video["id"]]
     if in_time:
         assert video["status"] == "done"
         assert not list(studio.outputs.iterdir())
@@ -635,19 +671,19 @@ def test_cancel_while_a_video_is_saved_removes_it(site, router, studio, monkeypa
     assert site.last(chat_id)["video"]["status"] == "cancelled"
     go.set()
     until(lambda: not list(studio.outputs.iterdir()))
-    assert not site.store.list("videos/")
+    assert not site.sources()
 
 
 def test_nothing_starts_in_a_chat_that_is_being_deleted(site, router, monkeypatch):
     remove, started, go = site.database.delete, threading.Event(), threading.Event()
     fail = [True]
 
-    def slow(chat_id):
+    def slow(chat):
         started.set()
         go.wait(5)
         if fail:
             raise AgentError(fail.pop() and "Postgres is away.")
-        remove(chat_id)
+        remove(chat)
 
     monkeypatch.setattr(site.database, "delete", slow)
     gate = threading.Event()
@@ -702,11 +738,10 @@ def test_saves_never_go_backwards(site, router, monkeypatch):
     until(lambda: (c := site.saved(chat_id))["title"] == "Moon tides" and not_busy(c))
 
 
-def test_work_lost_in_a_restart_is_marked(router, studio, tmp_path, database):
-    store = LocalStore(tmp_path / "store")
+def test_work_lost_in_a_restart_is_marked(router, studio, database):
     studio.hold.clear()
     router.script = [VIDEO]
-    site = Site(store, database)
+    site = Site(database)
     chat_id = site.new()
     until(lambda: (c := site.saved(chat_id)) and c["title"] == PLAN.title)
     site.stop()
@@ -715,7 +750,7 @@ def test_work_lost_in_a_restart_is_marked(router, studio, tmp_path, database):
                                      Message(role="assistant", status="streaming")])
     database.save(half)
 
-    site = Site(store, database)
+    site = Site(database)
     try:
         assert len(site.http.get("/api/chats").json()["chats"]) == 2
         video = site.chat(chat_id)["messages"][-1]["video"]
@@ -752,9 +787,9 @@ def test_live_updates(site, router, studio):
     until(lambda: not site.app.state.service._pages)  # the closed page is forgotten
 
 
-def test_slow_page_gets_only_the_newest_state(router, tmp_path):
+def test_slow_page_gets_only_the_newest_state(router):
     async def go():
-        service = server_chats.ChatService(LocalStore(tmp_path), None)
+        service = server_chats.ChatService(None)
         message = Message(role="assistant")
         chat = Chat(title="t", messages=[message])
         service._chats[chat.id] = chat
@@ -773,8 +808,8 @@ def test_slow_page_gets_only_the_newest_state(router, tmp_path):
     asyncio.run(go())
 
 
-def test_open_page_does_not_block_shutdown(router, studio, tmp_path, database):
-    site = Site(LocalStore(tmp_path / "store"), database)
+def test_open_page_does_not_block_shutdown(router, studio, database):
+    site = Site(database)
     router.script = [([text("Hi.")], "end_turn")]
     chat_id = site.new()
     with site.http.stream("GET", f"/api/chats/{chat_id}/events") as stream:
@@ -797,7 +832,7 @@ def test_delete_removes_everything(site, router, studio):
     assert site.http.get(f"/api/chats/{chat_id}").status_code == 404
     assert site.http.get(f"/api/chats/{chat_id}/events").status_code == 404
     until(lambda: studio.cancelled == 1 and not list(studio.outputs.iterdir()))
-    assert site.store.list("") == [] and [c.id for c in site.database.load()] == [kept]
+    assert not site.sources() and [c.id for c in site.database.load()] == [kept]
 
 
 def test_bad_requests_get_a_readable_answer(site):
@@ -823,7 +858,7 @@ def test_bad_requests_get_a_readable_answer(site):
 
 def test_config_names_the_problem(site, monkeypatch):
     config = site.http.get("/api/config").json()
-    assert (config["storage"], config["problem"]) == ("folder", None)
+    assert config["problem"] is None
     assert {"value": "af_heart", "label": "Heart (US, female)"} in config["voices"]
     monkeypatch.setenv("CHAT_MODEL", "claude-opus-5-6")
     assert "CHAT_MODEL" in site.http.get("/api/config").json()["problem"]
@@ -831,13 +866,116 @@ def test_config_names_the_problem(site, monkeypatch):
     assert "OPENROUTER_API_KEY" in site.http.get("/api/config").json()["problem"]
 
 
-def test_remote_store_is_redirected_to(site, router, monkeypatch):
+def test_video_is_rendered_from_its_code_when_it_is_watched(router, studio, database):
     router.script = [VIDEO]
-    video = site.last(site.new())["video"]
-    monkeypatch.setattr(site.store, "url", lambda key, name=None: f"https://r2.example/{key}?{name}")
-    r = site.http.get(f"/api/videos/{video['id']}/video?download=1")
-    assert r.status_code == 302 and r.headers["cache-control"] == "no-store"
-    assert r.headers["location"].startswith(f"https://r2.example/videos/{video['id']}/final.mp4")
+    site = Site(database)
+    chat_id = site.new(quality="1080p", voice="am_fenrir")
+    video = site.last(chat_id)["video"]["id"]
+    folder = site.renders._root
+    assert folder.exists()
+    site.stop()
+    assert not folder.exists()  # no video outlives the server
+
+    site = Site(database)
+    try:
+        files = f"/api/videos/{video}"
+        assert site.http.get(f"{files}/thumbnail").status_code == 200
+        assert site.http.get(f"{files}/scenes/1/code").text == "# scene 1"
+        for name in ("video", "captions"):
+            assert "not rendered" in site.http.get(f"{files}/{name}").json()["detail"]
+        assert not studio.renders  # looking at the chat costs nothing
+
+        studio.hold.clear()
+        studio.length = 1.5
+        assert site.render(video)["status"] in ("waiting", "rendering")
+        state = until(lambda: (s := site.render(video))["scenes_ready"] and s)
+        assert state == {"status": "rendering", "scenes_ready": 1, "error": None}
+        studio.hold.set()
+        assert site.rendered(video)["status"] == "ready"
+        assert studio.renders == [(PLAN, ["# scene 1", "# scene 2"], "1080p", "am_fenrir")]
+        assert site.http.get(f"{files}/video").content == studio.clip.read_bytes()
+        assert "Again" in site.http.get(f"{files}/captions").text
+        assert not list(site.renders._root.glob(".*"))
+
+        # The scenes start where they do in the new render.
+        scenes = site.chat(chat_id)["messages"][-1]["video"]["scenes"]
+        assert [s["start"] for s in scenes] == [0, 1.5]
+        until(lambda: site.saved(chat_id)["messages"][-1]["video"]["scenes"] == scenes)
+        site.rendered(video)
+        assert len(studio.renders) == 1  # watching it for longer does not render it again
+    finally:
+        site.stop()
+
+
+def not_rendered(site, router):
+    """A finished video that must be rendered to be watched."""
+    router.script.insert(0, VIDEO)
+    video = site.last(site.new())["video"]["id"]
+    until(lambda: not site.app.state.service._work)
+    shutil.rmtree(site.renders._root / video)
+    return video
+
+
+def test_failed_render_is_explained_and_can_be_tried_again(site, router, studio):
+    video = not_rendered(site, router)
+    studio.errors = ["Scene 2 could not be rendered."]
+    state = site.rendered(video)
+    assert (state["status"], state["error"]) == ("failed", "Scene 2 could not be rendered.")
+    assert site.rendered(video)["status"] == "ready"
+
+    shutil.rmtree(site.renders._root / video)
+    site.database.delete_source(video)
+    assert "code of this video is missing" in site.rendered(video)["error"]
+
+
+def test_renders_take_turns_and_closed_pages_lose_theirs(site, router, studio, monkeypatch):
+    first, second, third = (not_rendered(site, router) for _ in range(3))
+    studio.hold.clear()
+    until(lambda: site.render(first)["status"] == "rendering")
+    site.render(second)
+    site.render(third)
+    assert site.render(third)["status"] == "waiting"
+    monkeypatch.setattr(renders, "FORGET_SECONDS", 0.3)
+    end = time.time() + 0.5
+    while time.time() < end:
+        site.render(third)
+        time.sleep(0.02)
+    studio.hold.set()
+    assert site.rendered(third)["status"] == "ready"
+    assert len(studio.renders) == 2  # nobody waits for the second one
+    assert site.rendered(second)["status"] == "ready"
+
+
+def test_only_the_videos_watched_last_are_kept(site, router, studio, monkeypatch):
+    monkeypatch.setattr(site.renders, "_keep", 2)
+    router.script = [VIDEO] * 3
+    videos = []
+    for _ in range(3):
+        videos.append(site.last(site.new())["video"]["id"])
+        time.sleep(0.02)
+        assert site.http.get(f"/api/videos/{videos[0]}/captions").status_code == 200
+        time.sleep(0.02)
+    found = [bool(site.renders.path(v, "final.mp4")) for v in videos]
+    assert found == [True, False, True]
+
+
+def test_deleting_a_chat_stops_its_render(site, router, studio):
+    video = not_rendered(site, router)
+    [chat] = site.http.get("/api/chats").json()["chats"]
+    studio.hold.clear()
+    until(lambda: site.render(video)["status"] == "rendering")
+    assert site.http.delete(f"/api/chats/{chat['id']}").status_code == 204
+    assert studio.cancelled == 1 and not list(site.renders._root.iterdir())
+    assert site.http.post(f"/api/videos/{video}/render").status_code == 404
+
+
+def test_stopping_the_server_stops_a_render(router, studio, database):
+    site = Site(database)
+    video = not_rendered(site, router)
+    studio.hold.clear()
+    until(lambda: site.render(video)["status"] == "rendering")
+    site.stop()
+    assert studio.cancelled == 1 and not site.renders._root.exists()
 
 
 def test_front_end_is_served(site, monkeypatch, tmp_path):

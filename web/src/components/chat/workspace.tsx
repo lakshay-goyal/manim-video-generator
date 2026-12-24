@@ -6,6 +6,7 @@ import { Button, buttonClass } from '@/components/ui/button';
 import { Menu } from '@/components/ui/menu';
 import { downloadUrl } from '@/lib/api';
 import type { AppConfig, Video } from '@/lib/types';
+import { useRender } from '@/lib/use-render';
 import { clock } from '@/lib/utils';
 import type { Version } from '@/lib/versions';
 
@@ -64,13 +65,18 @@ export function Workspace({
   const version = versions.find((v) => v.video.id === video.id);
   const older = version && currentId && video.id !== currentId && versions.some((v) => v.video.id === currentId);
   const player = useRef<HTMLVideoElement>(null);
+  const position = useRef(0); // kept here, because the player goes away when the video is rendered again
   const done = video.status === 'done';
+  const { render, renderAgain } = useRender(video);
   const voice = config?.voices.find((v) => v.value === video.voice)?.label ?? video.voice;
 
   const seek = (seconds: number) => {
     setTab('video');
     const el = player.current;
-    if (!el) return;
+    if (!el) {
+      position.current = seconds; // where it starts once it is rendered
+      return;
+    }
     el.currentTime = seconds;
     void el.play().catch(() => {});
   };
@@ -135,7 +141,7 @@ export function Workspace({
                 ) : null}
               </Button>
             ) : null}
-            {done ? (
+            {render?.status === 'ready' ? (
               <a
                 aria-label="Download video"
                 className={buttonClass('secondary', 'sm', 'max-sm:w-8 max-sm:px-0')}
@@ -167,7 +173,14 @@ export function Workspace({
           forceMount
           value="video"
         >
-          <VideoTab onRetry={onRetry} playerRef={player} video={video} />
+          <VideoTab
+            onRenderAgain={renderAgain}
+            onRetry={onRetry}
+            playerRef={player}
+            position={position}
+            render={render}
+            video={video}
+          />
         </Tabs.Content>
         <Tabs.Content className="min-h-0 flex-1 overflow-y-auto -outline-offset-2" value="storyboard">
           {video.scenes.length > 0 ? (

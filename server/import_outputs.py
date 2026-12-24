@@ -20,7 +20,6 @@ from tutor.pipeline import Request, _estimated_starts
 from .database import Database, make_database
 from .publish import publish, scene_starts
 from .schemas import BeatView, Chat, Message, Options, SceneView, Video
-from .storage import Store, make_store
 
 NEEDED = ("final.mp4", "captions.srt", "meta.json", "plan.json")
 
@@ -37,7 +36,7 @@ def _created(folder: Path) -> float:
         return (folder / "final.mp4").stat().st_mtime
 
 
-def import_video(store: Store, database: Database, folder: Path) -> bool:
+def import_video(database: Database, folder: Path) -> bool:
     """Returns False if it was already there."""
     chat_id, video_id = _id("chat", folder), _id("video", folder)
     if database.has(chat_id):
@@ -53,7 +52,7 @@ def import_video(store: Store, database: Database, folder: Path) -> bool:
     finished = max(created, (folder / "final.mp4").stat().st_mtime)
     choices = {k: meta[k] for k in ("level", "quality", "voice")}
 
-    duration = publish(store, video_id, folder, ["Imported from outputs/"])
+    duration = publish(database, video_id, folder, ["Imported from outputs/"])
     video = Video(
         id=video_id, status="done", topic=meta["topic"], minutes=meta["minutes"], **choices,
         stage="Finished", title=plan.title, objectives=plan.objectives,
@@ -84,7 +83,7 @@ def import_video(store: Store, database: Database, folder: Path) -> bool:
     return True
 
 
-def import_all(store: Store, database: Database, outputs: Path) -> int:
+def import_all(database: Database, outputs: Path) -> int:
     """Returns how many could not be imported."""
     failed = 0
     for folder in sorted(p for p in outputs.glob("*") if p.is_dir()):
@@ -92,7 +91,7 @@ def import_all(store: Store, database: Database, outputs: Path) -> int:
             print(f"unfinished  {folder.name}")
             continue
         try:
-            new = import_video(store, database, folder)
+            new = import_video(database, folder)
             print(f"{'imported' if new else 'present':<10}  {folder.name}")
         except Exception as e:
             failed += 1
@@ -102,13 +101,12 @@ def import_all(store: Store, database: Database, outputs: Path) -> int:
 
 def main() -> int:
     try:
-        store, database = make_store(), make_database()
-        store.check()
+        database = make_database()
         database.check()
     except AgentError as e:
         print(e, file=sys.stderr)
         return 1
-    return 1 if import_all(store, database, OUTPUTS_DIR) else 0
+    return 1 if import_all(database, OUTPUTS_DIR) else 0
 
 
 if __name__ == "__main__":
