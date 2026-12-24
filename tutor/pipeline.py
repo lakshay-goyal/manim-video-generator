@@ -58,6 +58,7 @@ class Progress:
     usage: Usage = field(default_factory=Usage)
     started: float = field(default_factory=time.time)
     finished: float | None = None
+    job: Path | None = None  # folder with everything made for this video
     video: Path | None = None
     captions: Path | None = None
     error: str | None = None
@@ -126,6 +127,7 @@ async def _run(request: Request | Repair, progress: Progress, log: Log, settings
         request = Request(**{k: v for k, v in saved.items() if k != "title"})
     else:
         job = _job_dir(request.topic)
+    progress.job = job
     renderer = Renderer(settings.max_renders, settings.render_timeout)
     agents = asyncio.Semaphore(settings.max_agents)
     failures: list[str] = []

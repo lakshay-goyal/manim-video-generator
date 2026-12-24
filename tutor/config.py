@@ -43,6 +43,7 @@ def _env_int(name: str, default: int):
 class Settings:
     planner_model: str = _env("PLANNER_MODEL", DEFAULT_MODEL)
     scene_model: str = _env("SCENE_MODEL", DEFAULT_MODEL)
+    chat_model: str = _env("CHAT_MODEL", "")  # empty: same as the planner
     planner_effort: str = _env("PLANNER_EFFORT", "high")
     scene_effort: str = _env("SCENE_EFFORT", "high")
     max_agents: int = _env_int("MAX_PARALLEL_AGENTS", 6)
@@ -55,6 +56,8 @@ class Settings:
     render_timeout: int = _env_int("RENDER_TIMEOUT", 420)
 
     def __post_init__(self) -> None:
+        if not self.chat_model:
+            object.__setattr__(self, "chat_model", self.planner_model)
         for role in ("planner", "scene"):
             if getattr(self, f"{role}_model").startswith("z-ai/"):
                 effort = getattr(self, f"{role}_effort")
@@ -62,7 +65,7 @@ class Settings:
 
     def check(self) -> None:
         """Catch model names that OpenRouter cannot know, such as ones left from another API."""
-        for role in ("planner", "scene"):
+        for role in ("planner", "scene", "chat"):
             model = getattr(self, f"{role}_model")
             if "/" not in model:
                 raise AgentError(
