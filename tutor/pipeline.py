@@ -18,13 +18,10 @@ import anthropic
 
 from . import compose, planner, scene_agent, tts
 from .config import OUTPUTS_DIR, QUALITIES, TEMPLATES_DIR, Settings
-from .llm import AgentError, Usage, explain, make_client
+from .llm import FATAL, AgentError, Usage, explain, make_client
 from .models import ScenePlan, VideoPlan
 from .renderer import Renderer, RenderResult
 from .scene_agent import BEAT_PAUSE
-
-# Errors that would hit every scene alike, so there is no point in continuing.
-FATAL = (anthropic.AuthenticationError, anthropic.PermissionDeniedError, anthropic.NotFoundError)
 
 
 @dataclass(frozen=True)
@@ -119,6 +116,8 @@ async def _run(request: Request | Repair, progress: Progress, log: Log, settings
         progress.stage = text
         log(text)
 
+    settings.check()
+    client = make_client()  # before the job folder exists, so a missing key leaves nothing behind
     repair = isinstance(request, Repair)
     if repair:
         job = request.job.resolve()
@@ -131,7 +130,7 @@ async def _run(request: Request | Repair, progress: Progress, log: Log, settings
     agents = asyncio.Semaphore(settings.max_agents)
     failures: list[str] = []
 
-    async with make_client() as client:
+    async with client:
         if not repair:
             stage("Planning the lesson")
             plan = await planner.plan_video(

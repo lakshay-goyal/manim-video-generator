@@ -1,0 +1,80 @@
+{
+  "title": "Why Is the Sky Blue?",
+  "audience": "Curious beginners with no physics background",
+  "objectives": [
+    "Know that white sunlight is a mix of colours with different wavelengths",
+    "See that air molecules scatter short blue waves about six times more than long red waves",
+    "Explain why blue light reaches our eyes from every part of the sky"
+  ],
+  "recurring_elements": [
+    {
+      "name": "Sun",
+      "depiction": "Solid ACCENT yellow circle, radius 0.5, with 8 short ACCENT yellow line rays around it, labelled \"Sun\" in small INK white text just below."
+    },
+    {
+      "name": "Red light",
+      "depiction": "BAD red. Drawn as a smooth sine wave when its wavelength matters, or as a straight thin arrow when its path matters. Labelled \"red\" in BAD red."
+    },
+    {
+      "name": "Blue light",
+      "depiction": "PRIMARY blue. Drawn as a smooth sine wave when its wavelength matters, or as a straight thin arrow when its path matters. Labelled \"blue\" in PRIMARY blue."
+    },
+    {
+      "name": "Air molecule",
+      "depiction": "Small solid MUTED grey dot, radius 0.1, labelled \"air molecule\" in small MUTED grey text the first time it appears in a scene."
+    }
+  ],
+  "scenes": [
+    {
+      "title": "White Light, Blue Sky?",
+      "goal": "Sunlight is a mix of colours, and air molecules scatter its short blue waves far more than its long red waves.",
+      "template": "title_hook",
+      "brief": "Dark background, scene title at the top (y about 3.3). Short key phrases sit at the bottom (y about -3.3). The scene has three pictures, one per beat.\n\nPICTURE 1 (beat 1): two rounded rectangles side by side, each about 4.5 wide and 3 tall, centred at x = -3 and x = 3, y = 0. The left panel is labelled \"Earth\" below it: PRIMARY blue filled sky, a small ACCENT yellow sun disc in its upper left and a flat GOOD green ground strip. The right panel is labelled \"Moon\" below it: black sky with a thin INK white outline, the same small yellow sun disc in the same position and a flat MUTED grey ground strip. A large INK white \"?\" appears between the panels. Fade everything except the title out before picture 2.\n\nPICTURE 2 (beat 2): a short, thick INK white horizontal bar labelled \"sunlight\" appears at the centre, then splits into two horizontal sine waves that move apart vertically. Top wave: BAD red, centred on y = 1.2, from x = -3 to x = 3.5, wavelength 1.4 units, amplitude 0.3. Bottom wave: PRIMARY blue, centred on y = -1.2, same x range and amplitude, wavelength 0.9 units. These lengths keep the true ratio of 700 to 450. Labels to the left of the waves, around x = -5: \"red, about 700 nm\" in BAD red and \"blue, about 450 nm\" in PRIMARY blue. Only two of sunlight's many colours are drawn, so add a small MUTED grey note, \"two of many colours\", at the lower right and remove it at the end of the beat.\n\nPICTURE 3 (beat 3): keep both waves and labels. Place one MUTED grey dot, radius 0.1, on each wave at x = 1, with one small label \"air molecule (not to scale)\" in MUTED grey midway between the waves, to the right of the dots and clear of the arrows. From the dot on the red wave, grow exactly 1 short BAD red arrow, length 0.8, pointing straight up. From the dot on the blue wave, grow exactly 6 short PRIMARY blue arrows, length 0.8, at angles 30, 90, 150, 210, 270 and 330 degrees. Then show tallies at x = 5: \"1×\" in BAD red beside the red wave and \"about 6×\" in PRIMARY blue beside the blue wave. The waves continue past the dots, because only a little light is scattered. Pulse the six blue arrows once at the end. Everything stays until the end.",
+      "beats": [
+        {
+          "narration": "Sunlight looks white, and air looks clear. So why is our daytime sky blue, when the Moon's sky is black?",
+          "visual": "The Earth panel with a blue sky appears on the left, then the Moon panel with a black sky on the right. A large question mark appears between them.",
+          "key_phrase": "Same Sun, different sky"
+        },
+        {
+          "narration": "White sunlight is really a mix of colours, and each one travels as a wave. Red waves are long. Blue waves are short.",
+          "visual": "The panels fade out. A white bar labelled sunlight splits into a long red wave above and a short blue wave below, each with its wavelength label.",
+          "key_phrase": "Red is long, blue is short"
+        },
+        {
+          "narration": "Air molecules are far tinier than these waves. They scatter a little light in all directions, and they scatter blue about six times more strongly than red.",
+          "visual": "A grey dot appears on each wave. One red arrow grows from the top dot and six blue arrows grow from the bottom dot, then the tallies 1× and about 6× appear.",
+          "key_phrase": "Blue scatters about 6× more"
+        }
+      ]
+    },
+    {
+      "title": "Blue From Every Direction",
+      "goal": "The sky looks blue because molecules all across it scatter blue sunlight down to our eyes.",
+      "template": "geometry",
+      "brief": "A simple side view of a person under the sky, on a dark background. Scene title at the top (y about 3.4), key phrases at the bottom (y about -3.4).\n\nLAYOUT: a flat GOOD green ground line runs the full width at y = -2.6. A small INK white stick figure stands on it at x = 2, about 1 unit tall, with its head at about (2, -1.7), labelled \"you\" to its right. The Sun is at (-5.8, 1.9): solid ACCENT yellow circle, radius 0.5, 8 short yellow rays, small INK white label \"Sun\" below. The sky is a rectangle from the ground line up to y = 2.8 across the full width, placed behind everything and starting with no fill. Five air molecules are MUTED grey dots, radius 0.1, at (-2.5, 1.2), (-0.5, 1.6), (1.6, 1.4), (3.6, 1.6) and (5.4, 1.1). Label only the first one \"air molecule\", in small grey text above it.\n\nBEAT 1: draw the ground, person, Sun and molecules. Then one straight BAD red arrow travels from the Sun horizontally at y = 2.2 to the right edge of the frame, passing above the molecules and the person. Label it \"red\" near its right end.\n\nBEAT 2: dim the red arrow to 40 percent opacity. For each molecule in turn, from left to right, a thin PRIMARY blue line runs from the Sun to the molecule, then a PRIMARY blue arrow runs from that molecule to the person's head. Fade each Sun-to-molecule line to 20 percent opacity once its arrow is drawn, to avoid clutter. As the five arrows arrive, raise the sky rectangle's PRIMARY blue fill from 0 to about 25 percent opacity, so the sky visibly turns blue while the arrows stay readable.\n\nBEAT 3: dim the arrows to 30 percent opacity. In the open space at the lower left, centred near (-4.2, -0.9), show a small dark rounded panel with a VIOLET heading \"Why not violet?\" and two short INK white lines: \"less in sunlight\" and \"eyes less sensitive\". Reveal the lines as they are spoken.\n\nBEAT 4: remove the violet panel. Restore the five blue arrows to full opacity and raise the sky fill to about 40 percent. In the same lower-left space, show the takeaway in two short lines: \"Blue scatters to you\" in PRIMARY blue and \"Red mostly passes by\" in BAD red, on a dark rounded panel for contrast. Pulse the blue arrows once. Everything stays until the end.",
+      "beats": [
+        {
+          "narration": "Now look up, away from the Sun. Most of the red light crossing the sky carries straight on, and misses you.",
+          "visual": "The person, ground, Sun and five molecules appear. A red arrow crosses high above the person and leaves on the right.",
+          "key_phrase": "Red mostly passes by"
+        },
+        {
+          "narration": "But all across the sky, molecules scatter blue light down to your eyes. So blue arrives from every direction.",
+          "visual": "One molecule after another receives sunlight and sends a blue arrow to the person's head, while the whole sky gradually fills with blue.",
+          "key_phrase": "Blue comes from everywhere"
+        },
+        {
+          "narration": "Violet scatters even more, but sunlight contains less of it, and our eyes are less sensitive to it.",
+          "visual": "The arrows dim. A small panel headed Why not violet? reveals its two reasons one at a time.",
+          "key_phrase": "Why not violet?"
+        },
+        {
+          "narration": "So the sky isn't painted blue. It's sunlight, with its short blue waves scattered toward you by the air.",
+          "visual": "The violet panel is replaced by the two-line takeaway. The sky brightens to a stronger blue and the five blue arrows pulse once.",
+          "key_phrase": "Blue sky is scattered sunlight"
+        }
+      ]
+    }
+  ]
+}

@@ -1,7 +1,7 @@
 [project]
 name = "manim-tutor"
 version = "0.1.0"
-description = "Prompt-to-video AI tutor: a master Claude agent plans, parallel Claude sub-agents animate with Manim."
+description = "Prompt-to-video AI tutor: a master agent plans, parallel sub-agents animate with Manim."
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
 dependencies = [

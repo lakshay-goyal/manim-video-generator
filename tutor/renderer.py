@@ -72,7 +72,8 @@ class RenderResult:
     video: Path | None = None
     beats: list[dict] = field(default_factory=list)
     issues: list[str] = field(default_factory=list)
-    frames: list[Path] = field(default_factory=list)
+    frames: list[Path] = field(default_factory=list)  # the end of each beat
+    mids: list[Path] = field(default_factory=list)  # about halfway through each beat
 
 
 def _sandbox_prefix(workdir: Path) -> list[str]:
@@ -175,5 +176,5 @@ class Renderer:
         data = json.loads(report.read_text())
         return RenderResult(
             True, video=videos[0], beats=data["beats"], issues=data["issues"],
-            frames=sorted(frames_dir.glob("*.png")),
+            frames=sorted(frames_dir.glob("beat_*.png")), mids=sorted(frames_dir.glob("mid_*.png")),
         )

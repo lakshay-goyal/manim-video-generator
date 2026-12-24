@@ -1,4 +1,4 @@
-"""End to end against a local stand-in for the Claude API: real SDK, streaming and renders."""
+"""End to end against a local stand-in for OpenRouter: real SDK, streaming and renders."""
 
 import asyncio
 import json
@@ -10,15 +10,18 @@ import av
 import numpy as np
 import pytest
 
-from tutor import pipeline, tts
+from tutor import pipeline, planner, tts
 from tutor.config import TEMPLATES_DIR, Settings
+from tutor.llm import AgentError, Usage, make_client
 
 
 def scene(title, template, beats):
     return {
-        "title": title, "goal": f"goal of {title}", "template": template, "brief": "draw it",
+        "title": title, "goal": f"goal of {title}", "template": template,
+        "brief": " ".join(["draw"] * 120) + " (1, 2) (3, 1) (5, 0) (-4, 2)",
         "beats": [
-            {"narration": " ".join(["word"] * 44), "visual": "v", "key_phrase": f"Point {i}"}
+            {"narration": " ".join(["word"] * 35), "visual": " ".join(["move"] * 12),
+              "key_phrase": f"Point {i}"}
             for i in range(beats)
         ],
     }
@@ -26,7 +29,7 @@ def scene(title, template, beats):
 
 PLAN = {
     "title": "Test video", "audience": "all", "objectives": ["o"], "recurring_elements": [],
-    "scenes": [scene("Good scene", "process_flow", 3), scene("Refused scene", "recap", 1)],
+    "scenes": [scene("Good scene", "process_flow", 3), scene("Refused scene", "recap", 2)],
 }
 
 
@@ -41,13 +44,13 @@ def tool(i, name, args):
 def reply(body):
     """Return (content blocks, stop_reason) for one request."""
     if "tools" not in body:
-        return [text(json.dumps(PLAN))], "end_turn"
+        return [text(FakeRouter.plans.pop(0) if FakeRouter.plans else json.dumps(PLAN))], "end_turn"
     parts = body["messages"][0]["content"]
     first = parts[0]["text"]
     if len(parts) > 1:  # repair request: change one word, then stop
         if len(body["messages"]) > 1:
             return [text("Done.")], "end_turn"
-        return [tool(9, "edit_scene", {"old_text": "Edited", "new_text": "Repaired"})], "tool_use"
+        return [tool(9, "edit_scene", {"edits": [{"old_text": "Edited", "new_text": "Repaired"}]})], "tool_use"
     if "Refused scene" in first.split("The viewer just")[0]:
         return [], "refusal"
     turn = sum(m["role"] == "assistant" for m in body["messages"])
@@ -59,14 +62,16 @@ def reply(body):
          "tool_use"),
         ([tool(2, "render_scene", {"code": good.replace("GrowArrow", "NoSuchThing")})], "tool_use"),
         ([tool(3, "render_scene", {"code": good})], "tool_use"),
-        ([tool(4, "edit_scene", {"old_text": "How a page loads", "new_text": "Edited"})], "tool_use"),
+        ([tool(4, "edit_scene", {"edits": [{"old_text": "How a page loads", "new_text": "Edited"}]})], "tool_use"),
         ([text("Done.")], "end_turn"),
     ]
-    return script[turn]
+    return script[min(turn, len(script) - 1)]  # sticks to "Done." when sent back
 
 
-class FakeClaude(BaseHTTPRequestHandler):
+class FakeRouter(BaseHTTPRequestHandler):
     seen: ClassVar[list] = []
+    plans: ClassVar[list] = []  # planner replies to give before the good one
+    reviews: ClassVar[list] = []  # what the plan critic finds, round by round
     status = 200
 
     def log_message(self, *args):
@@ -115,19 +120,29 @@ class FakeClaude(BaseHTTPRequestHandler):
 
 @pytest.fixture
 def api(monkeypatch, tmp_path):
-    server = ThreadingHTTPServer(("127.0.0.1", 0), FakeClaude)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), FakeRouter)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    FakeClaude.seen, FakeClaude.status = [], 200
-    monkeypatch.setenv("ANTHROPIC_BASE_URL", f"http://127.0.0.1:{server.server_port}")
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    FakeRouter.seen, FakeRouter.plans, FakeRouter.status = [], [], 200
+    monkeypatch.setenv("OPENROUTER_BASE_URL", f"http://127.0.0.1:{server.server_port}/api")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "must-not-leak")
+    for name in ("PLANNER_MODEL", "SCENE_MODEL", "PLANNER_EFFORT", "SCENE_EFFORT"):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(pipeline, "OUTPUTS_DIR", tmp_path)
+    monkeypatch.setenv("SCENE_VARIANTS", "1")
+    FakeRouter.reviews = []
+
+    async def review_plan(*args):
+        return FakeRouter.reviews.pop(0) if FakeRouter.reviews else []
+
+    monkeypatch.setattr(planner, "review_plan", review_plan)
 
     def tone(narration, voice, speed=1.0):
         t = np.arange(int(3.2 * tts.SAMPLE_RATE)) / tts.SAMPLE_RATE
         return (0.3 * np.sin(2 * np.pi * 440 * t)).astype(np.float32)
 
     monkeypatch.setattr(tts, "synthesize", tone)
-    yield FakeClaude
+    yield FakeRouter
     server.shutdown()
 
 
@@ -147,7 +162,7 @@ def test_prompt_to_video(api):
 
     with av.open(str(p.video)) as c:
         assert {s.type for s in c.streams} == {"video", "audio"}
-        assert abs(c.duration / av.time_base - (4 * 3.6 + 2 * 0.4)) < 0.8
+        assert abs(c.duration / av.time_base - (5 * 3.6 + 2 * 0.4)) < 0.8
         rate = c.streams.audio[0].codec_context.sample_rate
         audio = np.concatenate([f.to_ndarray().mean(0) for f in c.decode(audio=0)])
 
@@ -159,18 +174,24 @@ def test_prompt_to_video(api):
     assert level(3.3, 3.5) < 0.01
     assert "00:00:00,000 -->" in p.captions.read_text()
 
-    # What was sent to Claude.
+    # What was sent to OpenRouter.
     scene_calls = [b for _, b in api.seen if "tools" in b]
-    assert all(b["fallbacks"] == "default" and "thread" not in b for _, b in api.seen)
-    assert all("server-side-fallback-2026-07-01" in h["anthropic-beta"] for h, _ in api.seen)
+    for headers, body in api.seen:
+        headers = {k.lower(): v for k, v in headers.items()}
+        assert headers["authorization"] == "Bearer test-key"
+        assert "x-api-key" not in headers and "must-not-leak" not in str(headers)
+        assert body["model"] == "z-ai/glm-5.3-flash"
+        assert body["provider"] == {"require_parameters": True}
+        assert "fallbacks" not in body and "thread" not in body
     assert len({json.dumps(b["system"]) for b in scene_calls}) == 1  # shared cache prefix
     last = max(scene_calls, key=lambda b: len(b["messages"]))["messages"]
     results = [r for m in last if m["role"] == "user" and isinstance(m["content"], list)
                for r in m["content"] if r["type"] == "tool_result"]
     broken = next(r for r in results if r["tool_use_id"] == "toolu_2")
     assert broken["is_error"] and "NoSuchThing" in json.dumps(broken["content"])
+    assert "The scene is not finished" in json.dumps(last)  # it stopped with a problem left
     fixed = next(r for r in results if r["tool_use_id"] == "toolu_3")
-    assert sum(c["type"] == "image" for c in fixed["content"]) == 3
+    assert sum(c["type"] == "image" for c in fixed["content"]) == 6  # two per beat
     assert p.usage.output > 0 and p.usage.cached > 0
 
 
@@ -179,8 +200,8 @@ def test_prompt_to_video(api):
     p = asyncio.run(pipeline.run(pipeline.Repair(p.video.parent), settings=Settings()))
     assert p.error is None
     assert "Repaired" in final_code_of(p)
-    assert all("tools" in b for _, b in api.seen)  # no new plan
-    requests = [b["messages"][0]["content"] for _, b in api.seen]
+    assert not any("shooting plan" in str(b["system"]) for _, b in api.seen)  # no new plan
+    requests = [b["messages"][0]["content"] for _, b in api.seen if "tools" in b]
     request = next(r for r in requests if "Your scene: 1 of" in r[0]["text"])
     assert "[0.0s] word" in request[0]["text"]
     assert "Edited" in request[1]["text"] and "nothing moves" in request[2]["text"]
@@ -193,4 +214,94 @@ def final_code_of(p):
 def test_bad_key_is_explained(api):
     api.status = 401
     p = asyncio.run(pipeline.run(REQUEST, settings=Settings()))
-    assert "ANTHROPIC_API_KEY" in p.error
+    assert "OPENROUTER_API_KEY" in p.error
+
+
+def test_no_credit_is_explained(api):
+    api.status = 402
+    p = asyncio.run(pipeline.run(REQUEST, settings=Settings()))
+    assert "credit" in p.error
+
+
+def test_missing_key_is_explained(api, monkeypatch):
+    monkeypatch.delenv("OPENROUTER_API_KEY")
+    p = asyncio.run(pipeline.run(REQUEST, settings=Settings()))
+    assert "OPENROUTER_API_KEY" in p.error and not api.seen
+
+
+def test_leftover_claude_model_is_explained(api):
+    p = asyncio.run(pipeline.run(REQUEST, settings=Settings(scene_model="claude-opus-5-6")))
+    assert "SCENE_MODEL" in p.error and not api.seen
+
+
+def test_effort_is_mapped_for_glm():
+    s = Settings(planner_model="z-ai/glm-5.3-flash", planner_effort="medium",
+                 scene_model="other/model", scene_effort="medium")
+    assert (s.planner_effort, s.scene_effort) == ("high", "medium")
+
+
+def make_plan():
+    async def go():
+        async with make_client() as client:
+            return await planner.plan_video(client, Settings(), Usage(), "Pages", "all", 1.0)
+    return asyncio.run(go())
+
+
+def test_planner_reads_fenced_json(api):
+    api.plans = [f"Here it is:\n```json\n{json.dumps(PLAN)}\n```\nEnjoy {{it}}!"]
+    assert make_plan().title == "Test video"
+    assert len(api.seen) == 1
+
+
+def test_planner_is_told_what_was_wrong(api):
+    invalid = {**PLAN, "scenes": [{**PLAN["scenes"][0], "template": "hologram"}]}
+    thin = json.loads(json.dumps(PLAN))
+    thin["scenes"][1] |= {"brief": "draw it", "template": "process_flow"}
+    thin["scenes"][0]["beats"][0]["narration"] = " ".join(["word"] * 34 + ["x^2"])
+    api.plans = ["no plan", json.dumps(invalid), json.dumps(thin)]
+    make_plan()
+    asked = [b["messages"][-1]["content"] for _, b in api.seen]
+    asked = [json.dumps(a) for a in asked]
+    assert "no JSON object" in asked[1]
+    assert "scenes.0.template" in asked[2]
+    assert "only 2 words" in asked[3] and "both use the template" in asked[3] and "^" in asked[3]
+
+
+def test_planner_returns_its_best_imperfect_plan(api):
+    def variant(title, briefs):
+        plan = json.loads(json.dumps(PLAN)) | {"title": title}
+        for s in plan["scenes"][:briefs]:
+            s["brief"] = "short"
+        return json.dumps(plan)
+
+    api.plans = [variant("worse", 2), variant("best", 1), variant("worse", 2), "garbage", "garbage"]
+    assert make_plan().title == "best"
+
+
+def test_planner_gives_up_without_a_plan(api):
+    api.plans = ["garbage"] * planner.ROUNDS
+    with pytest.raises(AgentError, match="usable plan"):
+        make_plan()
+
+
+def test_plan_is_revised_after_the_critic(api):
+    wrong = {**PLAN, "title": "Wrong order"}
+    api.plans = [json.dumps(wrong)]
+    api.reviews = [["Scene 1: the valve is in the wrong place"]]
+    assert make_plan().title == "Test video"
+    assert len(api.seen) == 2
+    assert "valve is in the wrong place" in json.dumps(api.seen[1][1]["messages"][-1])
+
+
+def test_critic_cannot_keep_a_plan_forever(api):
+    api.reviews = [["still wrong"]] * 9
+    assert make_plan().title == "Test video"
+    assert len(api.seen) == planner.REVIEWS + 1
+
+
+def test_planner_hears_about_things_in_the_title_strip(api):
+    low = json.loads(json.dumps(PLAN))
+    low["scenes"][0]["brief"] += " A label at (0, -3.5)."
+    api.plans = [json.dumps(low)]
+    make_plan()
+    assert "outside the picture area: (0, -3.5)" in json.dumps(api.seen[1][1]["messages"][-1])

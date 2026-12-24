@@ -44,19 +44,30 @@ def _stamp(t: float) -> str:
     return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
 
 
+def _split(text: str, width: int) -> list[str]:
+    """Wrap into as few pieces as needed, of similar length: no single word left over at the end."""
+    pieces = textwrap.wrap(text, width)
+    for narrower in range(width - 1, 0, -1):
+        tighter = textwrap.wrap(text, narrower)
+        if len(tighter) > len(pieces):
+            break
+        pieces = tighter
+    return pieces
+
+
 def _captions(cues: list[tuple[float, float, str]]) -> str:
     """Split each narration into short cues, timed by their share of the characters."""
     out: list[str] = []
     for start, length, text in cues:
         sentences = re.split(r"(?<=[.!?])\s+", text.strip())
-        parts = [p for s in sentences for p in textwrap.wrap(s, 80)]
+        parts = [p for s in sentences for p in _split(s, 80)]
         total = sum(map(len, parts)) or 1
         t = start
         for part in parts:
             end = t + length * len(part) / total
             out.append(
                 f"{len(out) + 1}\n{_stamp(t)} --> {_stamp(end)}\n"
-                + "\n".join(textwrap.wrap(part, 42)) + "\n"
+                + "\n".join(_split(part, 42)) + "\n"
             )
             t = end
     return "\n".join(out)

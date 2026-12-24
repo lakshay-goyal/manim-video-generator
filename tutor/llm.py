@@ -1,13 +1,28 @@
-"""Shared Claude client configuration and usage accounting."""
+"""Shared OpenRouter client configuration and usage accounting.
+
+OpenRouter serves its models through an Anthropic-compatible Messages endpoint, so the Anthropic
+SDK, with its streaming and tool runner, works unchanged against a different base URL.
+"""
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 
 import anthropic
 
-# If a safety classifier declines a request, the API retries it on a suitable model.
-FALLBACK = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}
+BASE_URL = "https://openrouter.ai/api"
+
+# Extra arguments for every request. A model has many hosts on OpenRouter; use only those that
+# support everything the request asks for (tools, structured output, reasoning effort).
+REQUEST: dict = {"extra_body": {"provider": {"require_parameters": True}}}
+
+
+# Errors that would hit every scene alike, so there is no point in continuing.
+FATAL = (
+    anthropic.AuthenticationError, anthropic.PaymentRequiredError,
+    anthropic.PermissionDeniedError, anthropic.NotFoundError,
+)
 
 
 class AgentError(RuntimeError):
@@ -27,8 +42,14 @@ class Usage:
 
 
 def make_client() -> anthropic.AsyncAnthropic:
-    # Many agents share one rate limit, so allow more retries than the default two.
-    return anthropic.AsyncAnthropic(max_retries=6)
+    key = (os.environ.get("OPENROUTER_API_KEY") or "").strip()
+    if not key:
+        raise AgentError("No OpenRouter key found. Set OPENROUTER_API_KEY in .env.")
+    # An explicit auth_token stops the SDK from reading ANTHROPIC_API_KEY, which must not be
+    # sent to OpenRouter. Many agents share one rate limit, hence more than the default two retries.
+    return anthropic.AsyncAnthropic(
+        auth_token=key, base_url=os.environ.get("OPENROUTER_BASE_URL") or BASE_URL, max_retries=6
+    )
 
 
 def explain(error: BaseException) -> str:
@@ -36,14 +57,17 @@ def explain(error: BaseException) -> str:
         case AgentError():
             return str(error)
         case anthropic.AuthenticationError():
-            return "Claude rejected the API key. Check ANTHROPIC_API_KEY in .env."
+            return "OpenRouter rejected the API key. Check OPENROUTER_API_KEY in .env."
+        case anthropic.PaymentRequiredError():
+            return ("OpenRouter reports too little credit for this request. Add credit at "
+                    "https://openrouter.ai/settings/credits.")
         case anthropic.PermissionDeniedError() | anthropic.NotFoundError():
-            return f"This API key cannot use the configured model: {error.message}"
+            return f"OpenRouter cannot serve the configured model with this key: {error.message}"
         case anthropic.RateLimitError():
             return "Still rate limited after retries. Lower MAX_PARALLEL_AGENTS or try later."
         case anthropic.APIConnectionError():
-            return "Could not reach the Claude API. Check the network connection."
+            return "Could not reach OpenRouter. Check the network connection."
         case anthropic.APIStatusError():
-            return f"Claude API error {error.status_code}: {error.message}"
+            return f"OpenRouter error {error.status_code}: {error.message}"
         case _:
             return f"{type(error).__name__}: {error}"
