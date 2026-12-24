@@ -1,6 +1,6 @@
 # AI tutor videos
 
-Chat with a tutor that answers with narrated, animated explainer videos. Ask about any topic, watch the lesson being made, then ask follow-up questions or for another version. A model on OpenRouter (GLM 5.3 Flash by default) plans and animates, Manim draws, and a local voice model narrates.
+Chat with a tutor that answers with narrated, animated explainer videos. Ask about any topic, watch the lesson being made, then ask follow-up questions or have the video changed. A model on OpenRouter (GLM 5.3 Flash by default) plans and animates, Manim draws, and a local voice model narrates.
 
 ```
 topic ─▶ master agent ─▶ plan: scenes, beats, timestamps, one brief per scene
@@ -45,6 +45,12 @@ To improve a finished video, `uv run python cli.py --repair outputs/<folder>` re
 
 The voice model (about 120 MB) downloads to `.models/` on first use. The command line keeps its videos, plans and scene code in `outputs/`.
 
+## Changing a video
+
+Say in the chat what should be different, such as "make the Sun red in scene 2" or "use a male voice". The master agent changes the plan, and only the scenes that are affected go back to an agent, with their current code. The others are rendered again from the code they have.
+
+Every change makes a new version. **History**, above the video, lists them with what was asked for, what changed and in which scenes. Any version can be watched or restored; none is overwritten. A change starts from the version on screen.
+
 ## Where data is kept
 
 | What | Where |
@@ -86,10 +92,11 @@ Run one server per database: chats are held in memory while it runs.
 |---|---|
 | `web/` | React app (Vite, Tailwind). Colours and fonts are in `web/src/index.css` |
 | `server/` | FastAPI: chats, live updates, video jobs. `schemas.py` is the API contract, mirrored in `web/src/lib/types.ts` |
-| `server/tutor_chat.py` | The tutor in the chat; decides between a text answer and a video |
+| `server/tutor_chat.py` | The tutor in the chat; decides between a text answer, a new video and a change |
 | `server/database.py`, `server/schema.sql` | Chats, messages and video details in Postgres |
 | `server/storage.py` | Video files in R2, or the storage container when R2 is not set up |
 | `tutor/planner.py`, `tutor/skills/planner.md` | Master agent and its instructions |
+| `tutor/skills/revise.md` | How the master agent changes the plan of a finished video |
 | `tutor/skills/plan_critic.md` | What the plan critic looks for |
 | `tutor/critic.py`, `tutor/skills/critic.md` | Scene critic; the version with the fewest defects is kept |
 | `tutor/scene_agent.py`, `tutor/skills/core.md` | Scene sub-agents, their tools and instructions |
