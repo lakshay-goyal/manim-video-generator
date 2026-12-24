@@ -1,6 +1,6 @@
 # AI tutor videos
 
-Type a topic, get a narrated, animated explainer video. A model on OpenRouter (GLM 5.3 Flash by default) plans and animates, Manim draws, and a local voice model narrates.
+Chat with a tutor that answers with narrated, animated explainer videos. Ask about any topic, watch the lesson being made, then ask follow-up questions or for another version. A model on OpenRouter (GLM 5.3 Flash by default) plans and animates, Manim draws, and a local voice model narrates.
 
 ```
 topic ─▶ master agent ─▶ plan: scenes, beats, timestamps, one brief per scene
@@ -32,20 +32,63 @@ LaTeX and a system ffmpeg are not needed.
 
 ```bash
 uv sync
-cp .env.example .env      # then put your OPENROUTER_API_KEY in it
-uv run streamlit run app.py
+cp .env.example .env      # then put your OPENROUTER_API_KEY and R2 keys in it
+(cd web && npm install && npm run build)
+uv run python -m server   # http://127.0.0.1:8420
 ```
+
+To work on the interface, keep the server running and use `cd web && npm run dev` (http://localhost:5420), which reloads on changes and passes `/api` on to port 8420.
 
 Or from the terminal: `uv run python cli.py "Why is the sky blue?" --minutes 2`
 
 To improve a finished video, `uv run python cli.py --repair outputs/<folder>` re-checks every scene and has agents redo only the ones with problems (frozen or empty moments, unreadable text).
 
-The voice model (about 120 MB) downloads to `.models/` on first use. Videos, plans and scene code are kept in `outputs/`.
+The voice model (about 120 MB) downloads to `.models/` on first use. The command line keeps its videos, plans and scene code in `outputs/`.
+
+## Where data is kept
+
+| What | Where |
+|---|---|
+| Chats, messages, video details and file paths | Postgres |
+| Videos, captions, thumbnails, plans, logs, scene code | Cloudflare R2, or a storage container without R2 keys |
+
+With Docker running, `python -m server` starts what it needs from `docker-compose.yml`: Postgres on port 8422 and, without R2, the storage container on port 8421. Both are open to this computer only. Their data is in the Docker volumes `manim-tutor_db` and `manim-tutor_storage`; it survives restarts and `docker compose down`, but `docker compose down -v` deletes it.
+
+### Postgres
+
+To use another server, set `DATABASE_URL` in `.env`. Tables are created at the start; see `server/schema.sql`.
+
+```bash
+docker compose exec db psql -U tutor                       # look around
+docker compose exec -T db pg_dump -U tutor > backup.sql    # back up
+```
+
+### Cloudflare R2
+
+1. In the Cloudflare dashboard, open **R2** and create a bucket. Leave it private.
+2. Under **Manage API tokens**, create a token with **Object Read & Write** on that bucket.
+3. Put the account ID, both keys and the bucket name in `.env` (`R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`).
+4. If you made lessons before that, run `uv run python -m server.copy_to_r2`. Until then their videos do not play, because the app looks for them in R2.
+
+```
+videos/<video>/final.mp4  captions.vtt  thumbnail.jpg  plan.json  log.txt  scenes/01.py ...
+```
+
+The browser plays videos straight from storage through links that expire. While a video is being made its files are in `outputs/`; they are removed once it is saved, and kept if it fails.
+
+To bring in videos made with the command line, run `uv run python -m server.import_outputs` and restart the server; it copies them and leaves `outputs/` as it is.
+
+Run one server per database: chats are held in memory while it runs.
 
 ## Where things are
 
 | Path | What |
 |---|---|
+| `web/` | React app (Vite, Tailwind). Colours and fonts are in `web/src/index.css` |
+| `server/` | FastAPI: chats, live updates, video jobs. `schemas.py` is the API contract, mirrored in `web/src/lib/types.ts` |
+| `server/tutor_chat.py` | The tutor in the chat; decides between a text answer and a video |
+| `server/database.py`, `server/schema.sql` | Chats, messages and video details in Postgres |
+| `server/storage.py` | Video files in R2, or the storage container when R2 is not set up |
 | `tutor/planner.py`, `tutor/skills/planner.md` | Master agent and its instructions |
 | `tutor/skills/plan_critic.md` | What the plan critic looks for |
 | `tutor/critic.py`, `tutor/skills/critic.md` | Scene critic; the version with the fewest defects is kept |
@@ -67,6 +110,8 @@ Models, effort and parallelism are set in `.env`; see `.env.example`. A model mu
 
 Scene agents write Python that runs on your machine. Code is checked against an import allowlist and runs without your API key in its environment, with a timeout. On macOS it also has no network access and can only write to its job folder and the temp folder. On Linux there is no OS sandbox, so run the app in a container, especially if other people can submit topics.
 
+The server has no login and listens only on this computer. Put it behind authentication before making it reachable by others: anyone who can open it can spend your OpenRouter credit and run generated code.
+
 ## Tests
 
-`uv run pytest -n 4` renders every template and runs the whole pipeline against a local stand-in for OpenRouter. No key is needed.
+`uv run pytest -n 4` renders every template and runs the whole pipeline against local stand-ins for OpenRouter and R2. No keys are needed. The server tests use throwaway databases in the Postgres container and are skipped without Docker. `cd web && npm run build` type checks the interface.
