@@ -281,6 +281,119 @@ def test_follow_up_is_answered_in_text_and_knows_the_video(site, router, studio)
     assert "Narration 2." in result["content"] and question["text"] == "How often?"
 
 
+def change_video(**args):
+    return {"type": "tool_use", "id": "toolu_2", "name": "change_video", "input": args}
+
+
+CHANGE = ([text("On it."), change_video(change="Make the Moon red in scene 2.")], "tool_use")
+
+
+def send(site, chat_id, words, video_id=None):
+    r = site.http.post(f"/api/chats/{chat_id}/messages", json={"text": words, "video_id": video_id})
+    assert r.status_code == 202, r.text
+    return site.last(chat_id)
+
+
+def test_change_makes_a_new_version(site, router, studio):
+    router.script = [VIDEO, CHANGE, ([text("Yes.")], "end_turn")]
+    chat_id = site.new(voice="am_fenrir")
+    first = site.last(chat_id)["video"]
+    assert (first["based_on"], first["change"]) == (None, None)
+    second = send(site, chat_id, "The Moon should be red")["video"]
+    assert (second["status"], second["based_on"]) == ("done", first["id"])
+    assert second["change"] == "Make the Moon red in scene 2."
+    assert (second["topic"], second["voice"]) == (first["topic"], "am_fenrir")
+
+    made = pipeline.Request("Tides", "curious beginner", 3, voice="am_fenrir")
+    change = studio.requests[1]
+    assert (change.original, change.request) == (made, made)
+    assert (change.plan, change.code) == (PLAN, ["# scene 1", "# scene 2"])
+    assert change.change == "Make the Moon red in scene 2."
+    assert "1. Scene 1: g" in router.seen[1]["system"]  # what the tutor knows of the video
+
+    # Both versions are kept, and the new one counts.
+    chat = site.chat(chat_id)
+    assert chat["current_video"] == second["id"]
+    [summary] = site.http.get("/api/chats").json()["chats"]
+    assert (summary["video_id"], summary["video_count"]) == (second["id"], 2)
+    for video in (first, second):
+        assert site.http.get(f"/api/videos/{video['id']}/video").status_code == 200
+
+    send(site, chat_id, "Is it?")
+    call = router.seen[2]["messages"][3]["content"][1]
+    assert (call["name"], call["input"]) == ("change_video", {"change": second["change"]})
+    saved = until(lambda: (c := site.saved(chat_id)) and len(c["messages"]) == 6 and c)
+    assert saved["current_video"] == second["id"]
+    assert saved["messages"][3]["video"]["based_on"] == first["id"]
+
+
+def test_older_version_can_be_restored_and_changed(site, router, studio):
+    router.script = [VIDEO, CHANGE, CHANGE, CHANGE]
+    chat_id = site.new()
+    first = site.last(chat_id)["video"]["id"]
+    second = send(site, chat_id, "Red Moon")["video"]["id"]
+
+    r = site.http.post(f"/api/chats/{chat_id}/current", json={"video_id": first})
+    assert r.status_code == 200 and r.json()["current_video"] == first
+    assert site.saved(chat_id)["current_video"] == first
+    assert site.http.get("/api/chats").json()["chats"][0]["video_id"] == first
+    assert send(site, chat_id, "Red Moon")["video"]["based_on"] == first
+    # The version on screen goes before the current one, and the tutor is told if it is not the last.
+    assert send(site, chat_id, "Red Moon", second)["video"]["based_on"] == second
+    told = ["<on_screen>" in str(body["messages"][-1]) for body in router.seen]
+    assert told == [False, False, True, True]
+
+    r = site.http.post(f"/api/chats/{chat_id}/current", json={"video_id": "0" * 32})
+    assert r.status_code == 409
+
+
+def test_failed_change_leaves_the_video_as_it_was(site, router, studio):
+    router.script = [VIDEO, CHANGE, CHANGE, CHANGE]
+    chat_id = site.new()
+    first = site.last(chat_id)["video"]["id"]
+    studio.errors = ["No."]
+    failed = send(site, chat_id, "Red Moon")["video"]
+    assert (failed["status"], failed["error"]) == ("failed", "No.")
+    assert site.chat(chat_id)["current_video"] == first
+
+    assert site.http.post(f"/api/chats/{chat_id}/retry").status_code == 202
+    again = site.last(chat_id)["video"]
+    assert (again["status"], again["based_on"]) == ("done", first)
+
+    site.store.delete_prefix(f"videos/{again['id']}/")
+    lost = send(site, chat_id, "Red Moon")["video"]
+    assert lost["status"] == "failed" and "files of that version are missing" in lost["error"]
+    assert len(studio.requests) == 3
+
+
+def test_other_voice_and_another_version_from_scratch(site, router, studio):
+    router.script = [
+        VIDEO,
+        ([change_video(change="Use a male voice.", voice="am_fenrir", quality="8k")], "tool_use"),
+        ([make_video(topic="Tides for experts", replaces_current=True)], "tool_use"),
+        ([make_video(topic="Volcanoes")], "tool_use"),
+    ]
+    chat_id = site.new()
+    first = site.last(chat_id)["video"]
+    message = send(site, chat_id, "Male voice please")
+    assert message["text"]  # the model wrote nothing beside the call
+    assert (message["video"]["voice"], message["video"]["quality"]) == ("am_fenrir", "720p")
+    assert studio.requests[1].request.voice == "am_fenrir"
+    deeper = send(site, chat_id, "Now for experts")["video"]
+    assert (deeper["based_on"], deeper["change"]) == (message["video"]["id"], "Tides for experts")
+    assert isinstance(studio.requests[2], pipeline.Request)
+    other = send(site, chat_id, "Volcanoes")["video"]
+    assert (other["based_on"], other["change"]) == (None, None)
+    assert first["id"] != other["id"]
+
+
+def test_change_without_a_video_makes_one(site, router, studio):
+    router.script = [CHANGE]
+    assert site.last(site.new("Red Moon"))["video"]["status"] == "done"
+    assert studio.requests == [pipeline.Request("Red Moon", "curious beginner", 2)]
+    assert "no video yet" in router.seen[0]["system"]
+
+
 def test_length_chosen_by_the_learner_wins(site, router, studio):
     router.script = [([make_video(topic=" ", minutes=9, level="expert")], "tool_use")]
     chat_id = site.new("Tides for experts", minutes=1)
@@ -629,10 +742,13 @@ def test_live_updates(site, router, studio):
                 data = json.loads(line[6:])
                 seen.append((kind, data))
                 studio.hold.set()  # finish only now that the page is listening
-                if kind == "message" and data["video"]["status"] == "done":
+                last = data if kind == "message" else data["messages"][-1]
+                if last["video"]["status"] == "done":
                     break
     assert seen[0][0] == "chat" and seen[0][1]["messages"][-1]["video"]["status"] == "running"
-    assert {kind for kind, _ in seen[1:]} == {"message"}
+    # Only the end concerns the whole chat: it has a new current video.
+    assert {kind for kind, _ in seen[1:-1]} <= {"message"}
+    assert seen[-1][0] == "chat" and seen[-1][1]["current_video"] == last["video"]["id"]
     until(lambda: not site.app.state.service._pages)  # the closed page is forgotten
 
 

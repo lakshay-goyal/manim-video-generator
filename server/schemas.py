@@ -36,6 +36,8 @@ class SceneView(BaseModel):
     start: float  # seconds into the video: estimated while it is made, measured once it is done
     state: Literal["waiting", "working", "done", "simplified"] = "waiting"
     detail: str = ""  # what its agent is doing now
+    # In a changed version: what happened to the scene.
+    change: Literal["kept", "changed", "new"] | None = None
 
 
 VideoStatus = Literal["queued", "running", "done", "failed", "cancelled"]
@@ -51,6 +53,10 @@ class Video(BaseModel):
     voice: str
     stage: str = "Waiting to start"
     title: str | None = None  # known once the lesson is planned
+    # A later version of a video names the one it was made from. These links are its history.
+    based_on: str | None = None
+    change: str | None = None  # what was asked for
+    summary: str | None = None  # what is different, known once the change is planned
     objectives: list[str] = []
     scenes: list[SceneView] = []
     log: list[str] = []
@@ -71,6 +77,7 @@ class Message(BaseModel):
     # away by itself.
     error: str | None = None
     video: Video | None = None
+    video_id: str | None = None  # of a user's message: the video on screen when it was sent
     created_at: float = Field(default_factory=time.time)
 
 
@@ -80,6 +87,7 @@ class Chat(BaseModel):
     created_at: float = Field(default_factory=time.time)
     updated_at: float = Field(default_factory=time.time)
     options: Options = Options()  # the last ones used
+    current_video: str | None = None  # shown first, and the one that changes start from
     messages: list[Message] = []
 
 
@@ -89,9 +97,9 @@ class ChatSummary(BaseModel):
     created_at: float
     updated_at: float
     busy: bool  # a reply or a video is being made
-    video_id: str | None  # latest finished video, for the thumbnail
+    video_id: str | None  # the current video, for the thumbnail
     video_count: int
-    duration: float | None  # of that latest video
+    duration: float | None  # of that video
 
 
 class ChatList(BaseModel):
@@ -101,6 +109,11 @@ class ChatList(BaseModel):
 class SendMessage(BaseModel):
     text: str = Field(min_length=1, max_length=4000)
     options: Options = Options()
+    video_id: str | None = None  # the video on screen, which "this video" refers to
+
+
+class ChooseVideo(BaseModel):
+    video_id: str
 
 
 class RenameChat(BaseModel):

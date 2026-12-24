@@ -44,3 +44,10 @@ CREATE TABLE IF NOT EXISTS videos (
     captions_path  text,
     thumbnail_path text
 );
+
+-- Versions of a video.
+ALTER TABLE chats ADD COLUMN IF NOT EXISTS current_video uuid;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS video_id uuid;  -- on screen when it was sent
+ALTER TABLE videos ADD COLUMN IF NOT EXISTS based_on uuid;  -- the version it was made from
+ALTER TABLE videos ADD COLUMN IF NOT EXISTS change text;  -- what was asked for
+ALTER TABLE videos ADD COLUMN IF NOT EXISTS summary text;  -- what is different

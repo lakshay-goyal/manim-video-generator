@@ -26,6 +26,7 @@ from .schemas import (
     ChatList,
     ChatSummary,
     Choice,
+    ChooseVideo,
     Level,
     Options,
     RenameChat,
@@ -161,7 +162,11 @@ def create_app(store: Store, database: Database) -> FastAPI:
 
     @app.post("/api/chats/{chat_id}/messages", status_code=202)
     async def send_message(chat: TheChat, body: SendMessage) -> Chat:
-        return service.send(chat, *_checked(body))
+        return service.send(chat, *_checked(body), body.video_id)
+
+    @app.post("/api/chats/{chat_id}/current")
+    async def choose_video(chat: TheChat, body: ChooseVideo) -> Chat:
+        return await service.choose(chat, body.video_id)
 
     @app.post("/api/chats/{chat_id}/retry", status_code=202)
     async def retry(chat: TheChat) -> Chat:

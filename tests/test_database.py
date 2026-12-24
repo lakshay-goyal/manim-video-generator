@@ -14,13 +14,14 @@ from tutor.llm import AgentError
 
 
 def make_chat():
-    scene = SceneView(title="S", goal="g", start=1.5, state="done",
+    scene = SceneView(title="S", goal="g", start=1.5, state="done", change="kept",
                       beats=[BeatView(narration="Hello 'there' π", key_phrase="k")])
     video = Video(status="done", topic="Tides", level="expert", minutes=2, quality="720p",
                   voice="af_heart", title="Tides", objectives=["Know"], scenes=[scene],
-                  log=["a", "b"], started_at=1_800_000_000.25, duration=61.5)
-    return Chat(title="Tides", options=Options(minutes=3), messages=[
-        Message(role="user", text="Why?"),
+                  log=["a", "b"], started_at=1_800_000_000.25, duration=61.5,
+                  based_on="ab" * 16, change="Red Moon", summary="Made the Moon red.")
+    return Chat(title="Tides", options=Options(minutes=3), current_video=video.id, messages=[
+        Message(role="user", text="Why?", video_id="ab" * 16),
         Message(role="assistant", text="So:", video=video),
         Message(role="user", text="Thanks"),
         Message(role="assistant", status="failed", error="No."),
@@ -45,6 +46,26 @@ def test_chat_comes_back_as_it_was(database):
     with database._cursor() as cursor:
         assert cursor.execute("SELECT count(*) AS n FROM messages").fetchone()["n"] == 4
         assert cursor.execute("SELECT count(*) AS n FROM videos").fetchone()["n"] == 1
+
+
+def test_database_from_before_versions_is_extended(database):
+    chat = make_chat()
+    database.save(chat)
+    with database._cursor() as cursor:
+        cursor.execute("ALTER TABLE chats DROP COLUMN current_video")
+        cursor.execute("ALTER TABLE messages DROP COLUMN video_id")
+        cursor.execute("ALTER TABLE videos DROP COLUMN based_on, DROP COLUMN change, "
+                       "DROP COLUMN summary")
+    again = Database(database._url)
+    again.check()
+    try:
+        [loaded] = again.load()
+        assert loaded.current_video is None and loaded.messages[1].video.based_on is None
+        assert loaded.messages[1].video.topic == "Tides"
+        again.save(chat)
+        assert same(again.load()[0], chat)
+    finally:
+        again.close()
 
 
 def test_paths_are_stored_for_finished_videos(database):

@@ -14,6 +14,7 @@ from typing import Literal
 from tutor import pipeline
 from tutor.config import Settings
 from tutor.llm import AgentError, explain, make_client
+from tutor.models import VideoPlan
 
 from . import tutor_chat
 from .database import Database
@@ -60,17 +61,29 @@ def _without_notices(chat: Chat, unsaved: dict[str, Path | None]) -> Chat:
     return chat.model_copy(update={"messages": messages})
 
 
+def _finished(chat: Chat) -> list[Video]:
+    return [m.video for m in chat.messages if m.video and m.video.status == "done"]
+
+
+def current_video(chat: Chat, preferred: str | None = None) -> Video | None:
+    """The preferred video if it is finished, else the chosen one, else the newest."""
+    videos = {v.id: v for v in _finished(chat)}
+    return videos.get(preferred) or videos.get(chat.current_video) or next(
+        reversed(videos.values()), None
+    )
+
+
 def summarize(chat: Chat) -> ChatSummary:
-    videos = [m.video for m in chat.messages if m.video and m.video.status == "done"]
+    current = current_video(chat)
     return ChatSummary(
         id=chat.id,
         title=chat.title,
         created_at=chat.created_at,
         updated_at=chat.updated_at,
         busy=any(map(is_busy, chat.messages)),
-        video_id=videos[-1].id if videos else None,
-        video_count=len(videos),
-        duration=videos[-1].duration if videos else None,
+        video_id=current.id if current else None,
+        video_count=len(_finished(chat)),
+        duration=current.duration if current else None,
     )
 
 
@@ -197,15 +210,34 @@ class ChatService:
 
     # ---- changes asked for by the user
 
+    async def choose(self, chat: Chat, video_id: str) -> Chat:
+        """Make a finished video the current one again."""
+        self._check_kept(chat)
+        if video_id not in {v.id for v in _finished(chat)}:
+            raise Busy("Only a finished video of this chat can be restored.")
+        before, chat.current_video = chat.current_video, video_id
+        try:
+            await self._save(chat)
+        except Exception as e:
+            chat.current_video = before
+            raise StoreError(f"The version could not be restored. {explain(e)}") from e
+        self._push(chat)
+        return chat
+
     def create(self, text: str, options: Options) -> Chat:
         chat = Chat(title=_first_title(text), options=options)
         self._chats[chat.id] = chat
         return self.send(chat, text, options)
 
-    def send(self, chat: Chat, text: str, options: Options) -> Chat:
+    def send(
+        self, chat: Chat, text: str, options: Options, video_id: str | None = None
+    ) -> Chat:
         self._check_free(chat)
         chat.options = options
-        chat.messages.append(Message(role="user", text=text))
+        about = current_video(chat, video_id)
+        chat.messages.append(
+            Message(role="user", text=text, video_id=about.id if about else None)
+        )
         return self._start(chat)
 
     def retry(self, chat: Chat) -> Chat:
@@ -339,33 +371,79 @@ class ChatService:
         settings = Settings()
         settings.check()
         asked = chat.messages[: chat.messages.index(message)]
+        base = current_video(chat, asked[-1].video_id)
         async with make_client() as client:
             request = await tutor_chat.reply(
-                client, settings.chat_model, asked, chat.options, add_text
+                client, settings.chat_model, asked, chat.options, add_text, base
             )
         message.text = message.text.rstrip()
         message.status = "done"
         if not request:
             return None
-        video = message.video = Video(
-            topic=request.topic,
-            level=request.level,
-            minutes=request.minutes,
-            quality=chat.options.quality,
-            voice=chat.options.voice,
-        )
+        if isinstance(request, tutor_chat.ChangeRequest):
+            video = message.video = Video(
+                topic=base.topic,
+                level=base.level,
+                minutes=base.minutes,
+                quality=request.quality or base.quality,
+                voice=request.voice or base.voice,
+                based_on=base.id,
+                change=request.change,
+            )
+        else:
+            base = base if request.replaces else None
+            video = message.video = Video(
+                topic=request.topic,
+                level=request.level,
+                minutes=request.minutes,
+                quality=chat.options.quality,
+                voice=chat.options.voice,
+                based_on=base.id if base else None,
+                change=request.topic if base else None,
+            )
+            base = None  # made from nothing
         if self._slots.locked():
             video.stage = "Waiting for another video to finish"
         self._push(chat, message)
         self._save_soon(chat)
-        return await self._make_video(chat, message, video)
+        work = pipeline.Request(
+            video.topic, video.level, video.minutes, video.quality, video.voice
+        )
+        if base:
+            work = await asyncio.to_thread(self._revision, base, video)
+        return await self._make_video(chat, message, video, work)
 
-    async def _make_video(self, chat: Chat, message: Message, video: Video) -> VideoJob | None:
+    def _revision(self, base: Video, video: Video) -> pipeline.Revision:
+        """The change that `video` stands for, with the stored plan and code of `base`."""
+
+        def read(name: str) -> str:
+            data = self.store.get(f"videos/{base.id}/{name}")
+            if data is None:
+                raise AgentError("The files of that version are missing, so it cannot be changed.")
+            return data.decode()
+
+        plan = VideoPlan.model_validate_json(read("plan.json"))
+        return pipeline.Revision(
+            original=pipeline.Request(
+                base.topic, base.level, base.minutes, base.quality, base.voice
+            ),
+            plan=plan,
+            code=[read(f"scenes/{n:02d}.py") for n in range(1, len(plan.scenes) + 1)],
+            change=video.change,
+            quality=video.quality,
+            voice=video.voice,
+        )
+
+    async def _make_video(
+        self,
+        chat: Chat,
+        message: Message,
+        video: Video,
+        work: pipeline.Request | pipeline.Revision,
+    ) -> VideoJob | None:
         await self._slots.acquire()
         try:
-            job = VideoJob(pipeline.Request(
-                video.topic, video.level, video.minutes, video.quality, video.voice
-            ))
+            job = VideoJob(work)
         except BaseException:
             self._slots.release()
             raise
@@ -400,6 +478,9 @@ class ChatService:
             video.finished_at = time.time()
             video.stage = "Stopped" if video.error else "Finished"
             video.status = "failed" if video.error else "done"
+            if not video.error:
+                chat.current_video = video.id
+                self._push(chat)
         except BaseException as e:
             job.cancel()  # also stops its render processes
             why = "failed"

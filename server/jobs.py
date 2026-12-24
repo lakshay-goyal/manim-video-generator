@@ -18,7 +18,7 @@ LOG_LINES = 200  # kept in the chat; the whole log is stored with the video
 class VideoJob:
     """One pipeline run on its own thread and event loop, so that the API stays responsive."""
 
-    def __init__(self, request: pipeline.Request):
+    def __init__(self, request: pipeline.Request | pipeline.Revision):
         self.progress = pipeline.Progress()
         self.lines: list[str] = []
         self._request = request
@@ -63,6 +63,8 @@ class VideoJob:
         plan = p.plan  # read first: the pipeline sets it after starts and scenes
         new = {"stage": p.stage, "log": self.lines[-LOG_LINES:]}
         if plan:
+            if p.summary:
+                new["summary"] = p.summary
             new |= {
                 "title": plan.title,
                 "objectives": list(plan.objectives),
@@ -77,6 +79,7 @@ class VideoJob:
                         start=start,
                         state=status.state,
                         detail=status.detail,
+                        change=status.change,
                     )
                     for scene, start, status in zip(plan.scenes, p.starts, p.scenes, strict=True)
                 ],
