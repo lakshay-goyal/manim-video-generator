@@ -11,7 +11,7 @@ import json
 import re
 import time
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 import anthropic
@@ -19,7 +19,7 @@ import anthropic
 from . import compose, planner, scene_agent, tts
 from .config import OUTPUTS_DIR, QUALITIES, TEMPLATES_DIR, Settings
 from .llm import FATAL, AgentError, Usage, explain, make_client
-from .models import ScenePlan, VideoPlan
+from .models import SceneChange, ScenePlan, VideoPlan
 from .renderer import Renderer, RenderResult
 from .scene_agent import BEAT_PAUSE
 
@@ -40,11 +40,29 @@ class Repair:
     job: Path
 
 
+@dataclass(frozen=True)
+class Revision:
+    """Change a finished video as asked. Scenes that the change does not touch are only rendered."""
+
+    original: Request  # what the video was made with
+    plan: VideoPlan
+    code: list[str]  # of each scene
+    change: str
+    quality: str | None = None  # None: as before
+    voice: str | None = None
+
+    @property
+    def request(self) -> Request:
+        old = self.original
+        return replace(old, quality=self.quality or old.quality, voice=self.voice or old.voice)
+
+
 @dataclass
 class SceneStatus:
     title: str
     state: str = "waiting"  # waiting | working | done | simplified
     detail: str = ""
+    change: str | None = None  # in a revision: kept | changed | new
 
 
 @dataclass
@@ -53,6 +71,7 @@ class Progress:
 
     stage: str = "Starting"
     plan: VideoPlan | None = None
+    summary: str | None = None  # of a revision: what is different
     starts: list[float] = field(default_factory=list)  # estimated scene start times
     scenes: list[SceneStatus] = field(default_factory=list)
     usage: Usage = field(default_factory=Usage)
@@ -89,7 +108,7 @@ def _fallback_code(scene: ScenePlan) -> str:
 
 
 async def run(
-    request: Request | Repair,
+    request: Request | Repair | Revision,
     progress: Progress | None = None,
     log: Log = lambda _: None,
     settings: Settings | None = None,
@@ -112,7 +131,9 @@ async def run(
     return progress
 
 
-async def _run(request: Request | Repair, progress: Progress, log: Log, settings: Settings) -> None:
+async def _run(
+    request: Request | Repair | Revision, progress: Progress, log: Log, settings: Settings
+) -> None:
     def stage(text: str) -> None:
         progress.stage = text
         log(text)
@@ -120,6 +141,10 @@ async def _run(request: Request | Repair, progress: Progress, log: Log, settings
     settings.check()
     client = make_client()  # before the job folder exists, so a missing key leaves nothing behind
     repair = isinstance(request, Repair)
+    revision = request if isinstance(request, Revision) else None
+    changes: list[SceneChange] = []
+    if revision:
+        request = revision.request
     if repair:
         job = request.job.resolve()
         plan = VideoPlan.model_validate_json((job / "plan.json").read_text())
@@ -133,14 +158,25 @@ async def _run(request: Request | Repair, progress: Progress, log: Log, settings
     failures: list[str] = []
 
     async with client:
-        if not repair:
+        if revision:
+            stage("Planning the change")
+            changed = await planner.change_plan(
+                client, settings, progress.usage, revision.plan, revision.change,
+                may_keep_all=request != revision.original,
+            )
+            plan, changes = planner.apply_change(revision.plan, changed), changed.scenes
+            progress.summary = changed.summary.strip()
+        elif not repair:
             stage("Planning the lesson")
             plan = await planner.plan_video(
                 client, settings, progress.usage, request.topic, request.level, request.minutes
             )
+        if not repair:
             (job / "plan.json").write_text(plan.model_dump_json(indent=2))
         progress.starts = _estimated_starts(plan)
         progress.scenes = [SceneStatus(s.title) for s in plan.scenes]
+        for status, c in zip(progress.scenes, changes):
+            status.change = "kept" if c.scene is None else "changed" if c.number else "new"
         progress.plan = plan
         log(f"plan: {plan.title} ({len(plan.scenes)} scenes, {plan.words} words)")
 
@@ -149,6 +185,10 @@ async def _run(request: Request | Repair, progress: Progress, log: Log, settings
             workdir = job / "scenes" / f"{i + 1:02d}"
             existing = workdir / "final" / "scene.py"
             current = existing.read_text() if repair else None
+            instructions = ""
+            if revision and (number := changes[i].number):
+                current, instructions = revision.code[number - 1], changes[i].instructions
+            as_before = status.change == "kept" and request.voice == revision.original.voice
 
             def say(text: str) -> None:
                 status.detail = text
@@ -165,9 +205,10 @@ async def _run(request: Request | Repair, progress: Progress, log: Log, settings
 
                 result: RenderResult | None = None
                 try:
-                    code = await scene_agent.build_scene(
+                    code = current if as_before else await scene_agent.build_scene(
                         client, settings, progress.usage, renderer, plan, i, durations,
                         progress.starts[i], workdir, say, current,
+                        instructions if status.change == "changed" else "",
                     )
                     say("final render")
                     result = await renderer.render(
@@ -175,13 +216,16 @@ async def _run(request: Request | Repair, progress: Progress, log: Log, settings
                     )
                     if not result.ok:
                         raise AgentError(f"final render failed: {result.error[-300:]}")
-                    if code == current:
+                    if code == current and not as_before:
                         say("no problems found, kept as it was")
                     status.state = "done"
                     say("done")
                 except FATAL:
                     raise
                 except (AgentError, anthropic.APIError) as e:
+                    if status.change in ("changed", "new"):
+                        # The old version still exists, and a lesser one is not what was asked for.
+                        raise AgentError(f"Scene {i + 1} could not be made. {explain(e)}") from e
                     failures.append(explain(e))
                     log(f"scene {i + 1}: {failures[-1]}")
                     result = await renderer.render(
@@ -198,7 +242,11 @@ async def _run(request: Request | Repair, progress: Progress, log: Log, settings
                 [(b["start"], s.narration, a) for b, s, a in zip(result.beats, scene.beats, audio)],
             )
 
-        stage(f"Animating {len(plan.scenes)} scenes in parallel")
+        if revision:
+            count = sum(c.scene is not None for c in changes)
+            stage(f"Changing {count} of {len(plan.scenes)} scenes" if count else "Rendering the scenes")
+        else:
+            stage(f"Animating {len(plan.scenes)} scenes in parallel")
         async with asyncio.TaskGroup() as group:
             tasks = [group.create_task(make_clip(i)) for i in range(len(plan.scenes))]
 

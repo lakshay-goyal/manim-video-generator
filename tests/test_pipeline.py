@@ -47,6 +47,11 @@ def reply(body):
         return [text(FakeRouter.plans.pop(0) if FakeRouter.plans else json.dumps(PLAN))], "end_turn"
     parts = body["messages"][0]["content"]
     first = parts[0]["text"]
+    if len(parts) > 1 and "asked for a change" in parts[1]["text"]:
+        if len(body["messages"]) > 1:
+            return [text("Done.")], "end_turn"
+        edit = {"old_text": "How a page loads", "new_text": "Changed"}
+        return [tool(8, "edit_scene", {"edits": [edit]})], "tool_use"
     if len(parts) > 1:  # repair request: change one word, then stop
         if len(body["messages"]) > 1:
             return [text("Done.")], "end_turn"
@@ -205,6 +210,96 @@ def test_prompt_to_video(api):
     request = next(r for r in requests if "Your scene: 1 of" in r[0]["text"])
     assert "[0.0s] word" in request[0]["text"]
     assert "Edited" in request[1]["text"] and "nothing moves" in request[2]["text"]
+
+
+ORIGINAL = planner.VideoPlan.model_validate(
+    PLAN | {"scenes": [scene("First", "process_flow", 3), scene("Second", "process_flow", 3)]})
+
+
+def change(*scenes, **more):
+    return json.dumps({"title": "Test video", "recurring_elements": None, "summary": "Changed it.",
+                       "scenes": [dict(zip(("number", "scene", "instructions"), s)) for s in scenes],
+                       **more})
+
+
+def revise(**more):
+    code = (TEMPLATES_DIR / "process_flow.py").read_text()
+    return pipeline.Revision(REQUEST, ORIGINAL, [code + "# one", code + "# two"], "Red title", **more)
+
+
+@pytest.mark.render
+def test_change_touches_only_its_scene(api):
+    api.plans = [change((1, None, ""), (2, scene("Second B", "process_flow", 3), "New title text."))]
+    p = asyncio.run(pipeline.run(revise(), settings=Settings()))
+    assert p.error is None
+    assert p.summary == "Changed it."
+    assert [(s.title, s.change, s.state) for s in p.scenes] == [
+        ("First", "kept", "done"), ("Second B", "changed", "done")]
+    job = p.video.parent
+    assert (job / "scenes/01/final/scene.py").read_text() == revise().code[0]
+    second = (job / "scenes/02/final/scene.py").read_text()
+    assert '"Changed"' in second and "How a page loads" not in second
+    plan = json.loads((job / "plan.json").read_text())
+    assert [s["title"] for s in plan["scenes"]] == ["First", "Second B"]
+
+    # Only the changed scene has an agent. It is told what to do and sees the old code.
+    requests = [b["messages"][0]["content"] for _, b in api.seen if "tools" in b]
+    assert requests and all("Your scene: 2 of 2" in r[0]["text"] for r in requests)
+    assert "New title text." in requests[0][1]["text"] and "# two" in requests[0][1]["text"]
+    # One reviewer, for the change only; two would look for anything to improve.
+    reviews = [json.dumps(b["messages"]) for _, b in api.seen if "tools" not in b][1:]
+    assert len(reviews) == 1 and "this CHANGE only" in reviews[0] and "New title text." in reviews[0]
+
+
+@pytest.mark.render
+def test_change_that_cannot_be_made_is_an_error(api):
+    api.plans = [change((1, None, ""), (None, scene("Refused scene", "recap", 2), ""))]
+    p = asyncio.run(pipeline.run(revise(), settings=Settings()))
+    assert p.video is None and "Scene 2 could not be made" in p.error
+
+
+def plan_change(may_keep_all=False):
+    async def go():
+        async with make_client() as client:
+            return await planner.change_plan(
+                client, Settings(), Usage(), ORIGINAL, "Red title", may_keep_all)
+
+    return asyncio.run(go())
+
+
+def test_impossible_changes_are_sent_back(api):
+    good = change((2, None, ""), (1, None, ""))
+    api.plans = [
+        change((3, None, ""), (1, None, ""), (1, None, "")),
+        change((1, None, ""), (2, None, "")),
+        change((None, None, ""), (1, scene("B", "recap", 2), " ")),
+        good,
+    ]
+    result = plan_change()
+    assert [c.number for c in result.scenes] == [2, 1]
+    assert planner.apply_change(ORIGINAL, result).scenes == ORIGINAL.scenes[::-1]
+    told = [b["messages"][-1]["content"] for _, b in api.seen[1:]]
+    assert "no current scene 3" in told[0] and "more than once" in told[0]
+    assert "Nothing changes" in told[1]
+    assert "is new but has no content" in told[2] and "no instructions" in told[2]
+
+
+def test_keeping_every_scene_is_fine_for_another_voice(api):
+    api.plans = [change((1, None, ""), (2, None, ""))]
+    assert planner.apply_change(ORIGINAL, plan_change(True)) == ORIGINAL
+    assert len(api.seen) == 1
+
+
+def test_imperfect_change_is_used_in_the_end(api):
+    api.plans = [change((1, None, ""), (2, scene("B", "recap", 1), "Shorter."))] * 4
+    assert plan_change().scenes[1].scene.title == "B"
+    assert "1 beats" in api.seen[1][1]["messages"][-1]["content"]
+
+
+def test_change_that_never_works_is_explained(api):
+    api.plans = ["no"] * 4
+    with pytest.raises(AgentError, match="could not be planned"):
+        plan_change()
 
 
 def final_code_of(p):

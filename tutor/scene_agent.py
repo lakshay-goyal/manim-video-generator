@@ -24,7 +24,7 @@ from .parts import fitting, reinvented
 from .renderer import Renderer, RenderResult
 
 BEAT_PAUSE = 0.4  # breathing room after each narration beat, seconds
-NOT_ON_DEMAND = {"planner", "plan_critic", "director", "core", "critic"}
+NOT_ON_DEMAND = {"planner", "plan_critic", "director", "core", "critic", "revise"}
 EXAMPLES_DIR = PACKAGE / "examples"
 MAX_NUDGES = 2  # times an agent that stops too early is sent back to work
 MAX_FAILURES = 4  # dropped connections one agent survives
@@ -164,13 +164,15 @@ Beats:
 
 
 def scene_prompt(
-    plan: VideoPlan, index: int, durations: list[float], start: float, repair: bool = False
+    plan: VideoPlan, index: int, durations: list[float], start: float, repair: bool = False,
+    change: bool = False,
 ) -> str:
     scene = plan.scenes[index]
     count = len(scene.beats)
     task = (
         "Repair the existing version of this scene, shown next. Use edit_scene."
-        if repair else "Write the complete file for this scene and call render_scene with it."
+        if repair else "Change the existing version of this scene, shown next. Use edit_scene."
+        if change else "Write the complete file for this scene and call render_scene with it."
     )
     shared = " ".join(e.depiction for e in plan.recurring_elements if e.name.lower() in scene.brief.lower())
     parts = fitting(" ".join([scene.brief, shared, *(b.visual for b in scene.beats)]))
@@ -252,11 +254,13 @@ async def build_scene(
     workdir: Path,
     say: Callable[[str], None],
     current: str | None = None,
+    change: str = "",
 ) -> str:
     """Return the code of the best version of the scene. Raises AgentError if nothing rendered.
 
     Several agents build the scene independently and a judge picks one, because the quality of a
-    single attempt varies a lot. With `current`, one agent repairs that version instead.
+    single attempt varies a lot. With `current`, one agent repairs that version instead, or makes
+    the requested `change` to it.
     """
     async def build(n: int) -> Candidate:
         def tell(text: str) -> None:
@@ -264,7 +268,7 @@ async def build_scene(
 
         return await _build_version(
             client, settings, usage, renderer, plan, index, durations, start,
-            workdir if count == 1 else workdir / f"version{n}", tell, current)
+            workdir if count == 1 else workdir / f"version{n}", tell, current, change=change)
 
     count = 1 if current is not None else max(1, settings.variants)
     if count == 1:
@@ -354,16 +358,19 @@ async def _build_version(
     current: str | None = None,
     flaws: list[str] | None = None,
     added: str = "",
+    change: str = "",
 ) -> Candidate:
     """One agent's best render. Raises AgentError if nothing rendered.
 
     With `current`, the agent repairs that version instead of starting from nothing. `flaws` are
-    things to improve in it that the automatic checks cannot see.
+    things to improve in it that the automatic checks cannot see. With `change`, the plan is already
+    the new one, `current` still shows the old, and only a new render counts.
     """
     best: Candidate | None = None
     draft = ""
     attempts = turns = 0
-    told = False  # about drawing by hand what the kit has
+    # About drawing by hand what the kit has. A change must leave the drawings as they are.
+    told = bool(change)
     stuck: dict[str, int] = {}  # problem, without its numbers -> renders in a row that had it
     visuals = [b.visual for b in plan.scenes[index].beats]
 
@@ -503,17 +510,28 @@ async def _build_version(
     if current is None:
         added = await _find_additions(client, settings, usage, brief, say)
     request: list = [{"type": "text", "text": scene_prompt(
-        _with_additions(plan, index, added), index, durations, start, repair=current is not None)}]
+        _with_additions(plan, index, added), index, durations, start, repair=current is not None and not change,
+        change=bool(change))}]
     if current is not None:
         try:
             preview = await attempt(current, check=False)  # it rendered before
         except ToolError as e:
             preview = _blocks(e)
-        if best is not None and not best.result.issues and not flaws:
+        if change:
+            best = None
+        elif best is not None and not best.result.issues and not flaws:
             return best
+        task = (
+            "This scene already exists, and the viewer asked for a change. Everything above "
+            f"describes the scene as it must become.\n\nWhat to do:\n{change}\n\nMake this change, "
+            "adapt the timing where the narration is new, and leave every other drawing, size and "
+            "position as it is, even if you would do it differently. The report and "
+            "the frames below show the scene before the change."
+            if change else
+            "This scene already exists. Fix the problems reported below and keep everything that works."
+        )
         request += [
-            {"type": "text", "text": "This scene already exists. Fix the problems reported below "
-             "and keep everything that works. Its code, which edit_scene can change:\n\n"
+            {"type": "text", "text": f"{task} Its code, which edit_scene can change:\n\n"
              f"```python\n{current}\n```"},
             *preview,
         ]
@@ -522,9 +540,11 @@ async def _build_version(
                         + "\n".join(f"- {f}" for f in flaws) + "\nFix those that are real, all in one "
                         "edit_scene call, and change nothing else. The brief decides in case of doubt."
                         + (f"\nThese drawings are there on purpose, so keep them:\n{added}" if added else "")})
-    say("writing the scene" if current is None else "repairing the scene")
+    say("writing the scene" if current is None else
+        "changing the scene" if change else "repairing the scene")
     messages: list = [{"role": "user", "content": request}]
     stop, nudges, reviews, failures = None, 0, 0, 0
+    max_reviews = min(1, settings.max_reviews) if change else settings.max_reviews
     while turns < settings.max_turns:
         # The runner ends when the model stops calling tools, so a nudge starts a new one.
         runner = client.beta.messages.tool_runner(
@@ -576,14 +596,15 @@ async def _build_version(
         if feedback is not None:
             nudges += 1
             say("sent back to finish the scene")
-        elif best is None or reviews >= settings.max_reviews:
+        elif best is None or reviews >= max_reviews:
             break
         else:
             reviews += 1
             say(f"independent review {reviews}")
             try:
                 defects = await critique(
-                    client, settings, usage, review_brief(brief, added), best.images)
+                    client, settings, usage, review_brief(brief, added), best.images,
+                    change)
             except anthropic.APIError as e:
                 say(f"no review: {explain(e)}")
                 break

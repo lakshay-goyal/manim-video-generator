@@ -24,6 +24,15 @@ FOCUS = {
 }
 
 
+CHANGE_FOCUS = """The viewer had seen this scene and asked for a change, which was just made:
+<change>
+{change}
+</change>
+Your job this time is this CHANGE only. Is it done, in every beat where it applies? Did it damage
+something, such as text that is now covered or hard to read? The viewer is happy with everything else,
+so do not report anything that has nothing to do with the change, even if it could be better."""
+
+
 class Check(BaseModel):
     beat: int
     item: str = Field(description="One object, label, value, count, colour or position the brief asks for.")
@@ -44,11 +53,16 @@ class Review(BaseModel):
 
 
 async def critique(
-    client: anthropic.AsyncAnthropic, settings: Settings, usage: Usage, brief: str, images: list
+    client: anthropic.AsyncAnthropic, settings: Settings, usage: Usage, brief: str, images: list,
+    change: str = "",
 ) -> list[str]:
-    """Serious defects found by two reviewers, one for content and one for layout."""
+    """Serious defects found by two reviewers, one for content and one for layout.
+
+    After a `change` that a viewer asked for, one reviewer checks only that.
+    """
+    focuses = [CHANGE_FOCUS.format(change=change)] if change else FOCUS.values()
     found = await asyncio.gather(
-        *(_review(client, settings, usage, brief, images, focus) for focus in FOCUS.values()))
+        *(_review(client, settings, usage, brief, images, focus) for focus in focuses))
     return [defect for defects in found for defect in defects]
 
 
