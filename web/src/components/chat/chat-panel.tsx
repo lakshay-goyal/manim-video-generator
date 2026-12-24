@@ -1,7 +1,7 @@
 import { ArrowDownIcon } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Ref } from 'react';
 
-import { Composer } from '@/components/composer';
+import { Composer, type ComposerHandle } from '@/components/composer';
 import type { AppConfig, Chat, Options } from '@/lib/types';
 import { cn, isBusy, isChatBusy } from '@/lib/utils';
 
@@ -50,6 +50,8 @@ export function ChatPanel({
   onSend,
   onRetry,
   onStop,
+  composerRef,
+  versionNumbers,
 }: {
   chat: Chat;
   config: AppConfig | null;
@@ -58,6 +60,9 @@ export function ChatPanel({
   onSend: (text: string, options: Options) => Promise<void>;
   onRetry: () => Promise<void>;
   onStop: () => void;
+  composerRef: Ref<ComposerHandle>;
+  /** By video, for lessons that have more than one version. */
+  versionNumbers: Map<string, number>;
 }) {
   const { scroller, content, atEnd, onScroll, toEnd } = useStickToEnd(chat.messages.length);
   const busy = isChatBusy(chat);
@@ -82,6 +87,7 @@ export function ChatPanel({
                   onRetry={message === last && canRetry ? onRetry : undefined}
                   onSelect={onSelectVideo}
                   selected={message.video?.id === selectedVideo}
+                  version={message.video ? versionNumbers.get(message.video.id) : undefined}
                 />
               ),
             )}
@@ -106,7 +112,14 @@ export function ChatPanel({
           initialOptions={chat.options}
           onStop={onStop}
           onSubmit={onSend}
-          placeholder={busy ? 'The tutor is working' : 'Ask a follow-up or name a new topic'}
+          placeholder={
+            busy
+              ? 'The tutor is working'
+              : selectedVideo
+                ? 'Ask a question or describe a change'
+                : 'Ask a follow-up or name a new topic'
+          }
+          ref={composerRef}
           variant="chat"
         />
       </div>

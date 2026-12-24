@@ -24,6 +24,8 @@ export type Scene = {
   state: 'waiting' | 'working' | 'done' | 'simplified';
   /** What its agent is doing now. */
   detail: string;
+  /** In a changed version: what happened to the scene. */
+  change: 'kept' | 'changed' | 'new' | null;
 };
 
 export type VideoStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
@@ -39,6 +41,12 @@ export type Video = {
   stage: string;
   /** Known once the lesson is planned. */
   title: string | null;
+  /** A later version of a video names the one it was made from. */
+  based_on: string | null;
+  /** What was asked for. */
+  change: string | null;
+  /** What is different, known once the change is planned. */
+  summary: string | null;
   objectives: string[];
   scenes: Scene[];
   log: string[];
@@ -63,6 +71,8 @@ export type Message = {
    */
   error: string | null;
   video: Video | null;
+  /** Of a user's message: the video on screen when it was sent. */
+  video_id: string | null;
   created_at: number;
 };
 
@@ -72,6 +82,8 @@ export type Chat = {
   created_at: number;
   updated_at: number;
   options: Options;
+  /** Shown first, and the one that changes start from. */
+  current_video: string | null;
   messages: Message[];
 };
 
@@ -81,7 +93,7 @@ export type ChatSummary = {
   created_at: number;
   updated_at: number;
   busy: boolean;
-  /** Latest finished video. */
+  /** The current video. */
   video_id: string | null;
   video_count: number;
   duration: number | null;

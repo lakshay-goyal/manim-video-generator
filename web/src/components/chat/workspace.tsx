@@ -1,4 +1,4 @@
-import { CheckIcon, ChevronDownIcon, ClapperboardIcon, CodeIcon, DownloadIcon, ListVideoIcon, PlayIcon } from 'lucide-react';
+import { CheckIcon, ChevronDownIcon, ClapperboardIcon, CodeIcon, DownloadIcon, HistoryIcon, ListVideoIcon, PlayIcon } from 'lucide-react';
 import { Tabs } from 'radix-ui';
 import { useRef, useState, type ReactNode } from 'react';
 
@@ -7,6 +7,7 @@ import { Menu } from '@/components/ui/menu';
 import { downloadUrl } from '@/lib/api';
 import type { AppConfig, Video } from '@/lib/types';
 import { clock } from '@/lib/utils';
+import type { Version } from '@/lib/versions';
 
 import { CodeTab } from './code-tab';
 import { isMaking } from './scene-list';
@@ -16,7 +17,7 @@ import { VideoTab } from './video-tab';
 const panelClass =
   'flex h-full min-w-0 flex-col overflow-hidden rounded-panel border border-line bg-panel';
 const triggerClass =
-  'flex h-full items-center gap-1.5 rounded-md px-2.5 text-[13px] -outline-offset-2 font-medium text-ink-soft transition-colors hover:text-ink data-[state=active]:bg-hover data-[state=active]:text-ink sm:px-3 [&_svg]:size-4 max-sm:[&_svg]:hidden';
+  'flex h-full items-center gap-1.5 rounded-md px-1.5 text-[13px] min-[380px]:px-2.5 -outline-offset-2 font-medium text-ink-soft transition-colors hover:text-ink data-[state=active]:bg-hover data-[state=active]:text-ink sm:px-3 [&_svg]:size-4 max-sm:[&_svg]:hidden';
 
 const shorten = (text: string) => (text.length > 40 ? `${text.slice(0, 39).trimEnd()}…` : text);
 
@@ -36,21 +37,32 @@ export function EmptyWorkspace() {
   );
 }
 
-/** One video of the chat. Give it `key={video.id}`. */
+/** One video of the chat. Give it `key={video.id}`.
+ *
+ * `lessons` has the video to show for each lesson of the chat, `versions` those of this one. */
 export function Workspace({
   video,
-  videos,
+  lessons,
+  versions,
+  currentId,
   config,
   onSelectVideo,
+  onOpenHistory,
   onRetry,
 }: {
   video: Video;
-  videos: Video[];
+  lessons: Video[];
+  versions: Version[];
+  currentId: string | null;
   config: AppConfig | null;
   onSelectVideo: (id: string) => void;
+  onOpenHistory: () => void;
   onRetry?: () => Promise<void>;
 }) {
   const [tab, setTab] = useState('video');
+  const lesson = lessons.findIndex((v) => v.id === video.id || versions.some((x) => x.video.id === v.id));
+  const version = versions.find((v) => v.video.id === video.id);
+  const older = version && currentId && video.id !== currentId && versions.some((v) => v.video.id === currentId);
   const player = useRef<HTMLVideoElement>(null);
   const done = video.status === 'done';
   const voice = config?.voices.find((v) => v.value === video.voice)?.label ?? video.voice;
@@ -84,34 +96,49 @@ export function Workspace({
               Code
             </Tabs.Trigger>
           </Tabs.List>
-          <div className="flex min-w-0 items-center gap-2">
-            {videos.length > 1 ? (
+          <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+            {lessons.length > 1 ? (
               <Menu
-                items={videos.map((v, i) => ({
+                items={lessons.map((v, i) => ({
                   label: `${i + 1}. ${shorten(v.title ?? v.topic)}`,
-                  icon: v.id === video.id ? <CheckIcon /> : <PlayIcon />,
+                  icon: i === lesson ? <CheckIcon /> : <PlayIcon />,
                   onSelect: () => onSelectVideo(v.id),
                 }))}
                 trigger={
                   <Button
-                    aria-label={`Video ${videos.indexOf(video) + 1} of ${videos.length}, choose another`}
+                    className="max-sm:px-1.5"
+                    aria-label={`Lesson ${lesson + 1} of ${lessons.length}, choose another`}
                     size="sm"
                     variant="ghost"
                   >
                     <ListVideoIcon aria-hidden />
                     <span className="tabular-nums">
-                      {videos.indexOf(video) + 1}
-                      <span className="hidden sm:inline"> of {videos.length}</span>
+                      {lesson + 1}
+                      <span className="hidden sm:inline"> of {lessons.length}</span>
                     </span>
                     <ChevronDownIcon className="max-sm:hidden" aria-hidden />
                   </Button>
                 }
               />
             ) : null}
+            {versions.length > 0 ? (
+              <Button
+                aria-label={`History, ${versions.length} ${versions.length === 1 ? 'version' : 'versions'}`}
+                className="max-sm:w-8 max-sm:px-0"
+                onClick={onOpenHistory}
+                size="sm"
+              >
+                <HistoryIcon aria-hidden />
+                <span className="hidden sm:inline">History</span>
+                {versions.length > 1 ? (
+                  <span className="text-ink-faint tabular-nums max-sm:hidden">{versions.length}</span>
+                ) : null}
+              </Button>
+            ) : null}
             {done ? (
               <a
                 aria-label="Download video"
-                className={buttonClass('secondary', 'sm')}
+                className={buttonClass('secondary', 'sm', 'max-sm:w-8 max-sm:px-0')}
                 download
                 href={downloadUrl(video.id)}
               >
@@ -121,6 +148,18 @@ export function Workspace({
             ) : null}
           </div>
         </div>
+
+        {older ? (
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-line bg-raised px-4 py-1.5 text-[13px] text-ink-soft">
+            <span>
+              Version {version.number} of {versions.length}. This is an older version; a change you ask for
+              starts from here.
+            </span>
+            <Button onClick={() => onSelectVideo(currentId)} size="sm" variant="ghost">
+              Show the current one
+            </Button>
+          </div>
+        ) : null}
 
         {/* Stays mounted, so that looking at another tab does not stop the video. */}
         <Tabs.Content

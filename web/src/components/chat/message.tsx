@@ -144,7 +144,7 @@ function VideoActivity({ video }: { video: Video }) {
   const label = making
     ? video.stage
     : video.status === 'done'
-      ? `Made ${video.scenes.length} ${video.scenes.length === 1 ? 'scene' : 'scenes'}`
+      ? (video.summary ?? `Made ${video.scenes.length} ${video.scenes.length === 1 ? 'scene' : 'scenes'}`)
       : `${ready} of ${video.scenes.length} scenes finished`;
 
   return (
@@ -164,7 +164,7 @@ function VideoActivity({ video }: { video: Video }) {
         ) : (
           <CircleSlashIcon className="size-3.5 shrink-0 text-ink-faint" aria-hidden />
         )}
-        <span className="min-w-0 flex-1 truncate font-medium">{label}</span>
+        <span className="line-clamp-2 min-w-0 flex-1 font-medium">{label}</span>
         {video.started_at ? (
           <span className="shrink-0 font-mono text-xs text-ink-faint tabular-nums">{clock(elapsed)}</span>
         ) : null}
@@ -184,10 +184,12 @@ function VideoActivity({ video }: { video: Video }) {
 
 function VideoResult({
   video,
+  version,
   selected,
   onSelect,
 }: {
   video: Video;
+  version?: number;
   selected: boolean;
   onSelect: () => void;
 }) {
@@ -218,6 +220,7 @@ function VideoResult({
       <span className="min-w-0 flex-1">
         <span className="line-clamp-2 text-[13px] leading-5 font-medium">{video.title ?? video.topic}</span>
         <span className="mt-0.5 block text-xs text-ink-faint">
+          {version ? `Version ${version} · ` : ''}
           {video.duration ? clock(video.duration) : 'Video'}
           {selected ? ' · Showing' : ''}
         </span>
@@ -229,10 +232,13 @@ function VideoResult({
 export const AssistantMessage = memo(function AssistantMessage({
   message,
   selected,
+  version,
   onSelect,
   onRetry,
 }: {
   message: Message;
+  /** Given when the lesson has more than one version. */
+  version?: number;
   selected: boolean;
   onSelect: (videoId: string) => void;
   /** Given when the server can answer again: for the last message, without a finished video. */
@@ -260,13 +266,18 @@ export const AssistantMessage = memo(function AssistantMessage({
         <>
           {isMaking(video) || video.scenes.length > 0 ? <VideoActivity video={video} /> : null}
           {video.status === 'done' ? (
-            <VideoResult onSelect={() => onSelect(video.id)} selected={selected} video={video} />
+            <VideoResult
+              onSelect={() => onSelect(video.id)}
+              selected={selected}
+              version={version}
+              video={video}
+            />
           ) : null}
           {video.status === 'failed' ? (
             <Problem
               onRetry={onRetry}
               text={video.error ?? 'Something went wrong.'}
-              title="The video could not be made"
+              title={video.based_on ? 'The change could not be made' : 'The video could not be made'}
             />
           ) : null}
           {video.status === 'cancelled' ? <Problem onRetry={onRetry} title="Stopped" /> : null}

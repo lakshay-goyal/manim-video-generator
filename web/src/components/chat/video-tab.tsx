@@ -19,7 +19,9 @@ function Heading({ video }: { video: Video }) {
       {video.title ? (
         <h2 className="text-lg font-semibold tracking-tight text-balance wrap-anywhere">{video.title}</h2>
       ) : (
-        <p className="max-w-prose text-sm leading-6 text-ink-soft wrap-anywhere">{video.topic}</p>
+        <p className="max-w-prose text-sm leading-6 text-ink-soft wrap-anywhere">
+          {video.change ?? video.topic}
+        </p>
       )}
       {video.objectives.length > 0 ? (
         <>

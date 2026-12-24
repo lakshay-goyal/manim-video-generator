@@ -36,6 +36,7 @@ const LENGTHS: Choice[] = [
 export type ComposerHandle = {
   /** Replaces the text and moves the cursor to its end. */
   setText: (text: string) => void;
+  focus: () => void;
 };
 
 type Props = {
@@ -84,6 +85,7 @@ export function Composer({
         input.current?.setSelectionRange(next.length, next.length);
       });
     },
+    focus: () => input.current?.focus(),
   }));
 
   // Grow with the text; the CSS max height takes over with a scrollbar.

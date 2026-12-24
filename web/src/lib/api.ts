@@ -38,8 +38,12 @@ export const api = {
   chats: async () => (await json<{ chats: ChatSummary[] }>('/chats')).chats,
   chat: (id: string) => json<Chat>(`/chats/${id}`),
   createChat: (text: string, options: Options) => json<Chat>('/chats', 'POST', { text, options }),
-  send: (id: string, text: string, options: Options) =>
-    json<Chat>(`/chats/${id}/messages`, 'POST', { text, options }),
+  /** `videoId` is the video on screen, which "this video" in the text refers to. */
+  send: (id: string, text: string, options: Options, videoId: string | null) =>
+    json<Chat>(`/chats/${id}/messages`, 'POST', { text, options, video_id: videoId }),
+  /** Makes a finished video the current one again. */
+  choose: (id: string, videoId: string) =>
+    json<Chat>(`/chats/${id}/current`, 'POST', { video_id: videoId }),
   /** Answers the last user message again after a failure or cancellation. */
   retry: (id: string) => json<Chat>(`/chats/${id}/retry`, 'POST'),
   cancel: async (id: string) => void (await request(`/chats/${id}/cancel`, { method: 'POST' })),

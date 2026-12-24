@@ -146,9 +146,11 @@ export function useChat(id: string) {
     setTimeout(() => lastEvent.current < asked && reconnect.current(), REPLY_MS);
   }, []);
   const send = useCallback(
-    (text: string, options: Options) => act(api.send(id, text, options)),
+    (text: string, options: Options, videoId: string | null) =>
+      act(api.send(id, text, options, videoId)),
     [act, id],
   );
+  const choose = useCallback((videoId: string) => act(api.choose(id, videoId)), [act, id]);
   const retry = useCallback(() => act(api.retry(id)), [act, id]);
   const cancel = useCallback(() => act(api.cancel(id)), [act, id]);
   const rename = useCallback(
@@ -159,5 +161,5 @@ export function useChat(id: string) {
     [id],
   );
 
-  return { chat, missing, error, reconnect: () => reconnect.current(), send, retry, cancel, rename };
+  return { chat, missing, error, reconnect: () => reconnect.current(), send, choose, retry, cancel, rename };
 }

@@ -31,7 +31,9 @@ export function SceneList({ video, className }: { video: Video; className?: stri
             ? SIMPLIFIED_NOTE
             : scene.state === 'working' && making
               ? scene.detail
-              : null;
+              : scene.change
+                ? { kept: 'Not changed', changed: 'Changed', new: 'New scene' }[scene.change]
+                : null;
         return (
           <li className="flex gap-2.5 px-3 py-2" key={i}>
             <span className="flex h-5 items-center">
