@@ -7,7 +7,6 @@ requires-python = ">=3.12,<3.14"
 dependencies = [
     "anthropic>=2.24,<3",
     "manim[typst]>=0.22.1,<0.23",
-    "streamlit>=1.69",
     "kokoro-onnx>=0.6.1",
     "soundfile>=0.13",
     "imageio-ffmpeg>=0.6",
