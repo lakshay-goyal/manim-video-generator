@@ -2,19 +2,22 @@ import { ChevronRightIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router';
 
+import { Account } from '@/components/account';
 import { BRAND } from '@/lib/brand';
 import { cn } from '@/lib/utils';
 
-/** Brand mark, optional breadcrumb title with status, and actions on the right. */
+/** Brand mark, optional breadcrumb title with status, and actions and the account on the right. */
 export function Topbar({
   title,
   status,
   actions,
+  account = true,
   className,
 }: {
   title?: ReactNode;
   status?: ReactNode;
   actions?: ReactNode;
+  account?: boolean;
   className?: string;
 }) {
   return (
@@ -36,7 +39,10 @@ export function Topbar({
         ) : null}
         {status ? <div className="ml-1 hidden shrink-0 md:block">{status}</div> : null}
       </div>
-      {actions ? <div className="flex shrink-0 items-center gap-2">{actions}</div> : null}
+      <div className="flex shrink-0 items-center gap-2">
+        {actions}
+        {account ? <Account /> : null}
+      </div>
     </header>
   );
 }

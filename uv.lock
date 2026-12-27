@@ -582,6 +582,7 @@ source = { virtual = "." }
 dependencies = [
     { name = "anthropic" },
     { name = "fastapi" },
+    { name = "httpx" },
     { name = "imageio-ffmpeg" },
     { name = "kokoro-onnx" },
     { name = "manim", extra = ["typst"] },
@@ -594,7 +595,6 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "httpx" },
     { name = "pytest" },
     { name = "pytest-xdist" },
     { name = "ruff" },
@@ -604,6 +604,7 @@ dev = [
 requires-dist = [
     { name = "anthropic", specifier = ">=2.24,<3" },
     { name = "fastapi", specifier = ">=0.168.4" },
+    { name = "httpx", specifier = ">=0.29.0" },
     { name = "imageio-ffmpeg", specifier = ">=0.6" },
     { name = "kokoro-onnx", specifier = ">=0.6.1" },
     { name = "manim", extras = ["typst"], specifier = ">=0.22.1,<0.23" },
@@ -616,7 +617,6 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "httpx", specifier = ">=0.29.0" },
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-xdist", specifier = ">=3" },
     { name = "ruff" },

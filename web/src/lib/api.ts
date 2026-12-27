@@ -1,3 +1,4 @@
+import { refreshSession } from './auth';
 import type { AppConfig, Chat, ChatSummary, Message, Options, RenderState } from './types';
 
 export class ApiError extends Error {
@@ -17,6 +18,7 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
     throw new ApiError('Could not reach the server. Check that it is running.', 0);
   }
   if (!response.ok) {
+    if (response.status === 401) refreshSession(); // the page then asks to sign in
     const body = (await response.json().catch(() => null)) as { detail?: unknown } | null;
     const detail = typeof body?.detail === 'string' ? body.detail : null;
     throw new ApiError(detail ?? `The server answered with error ${response.status}.`, response.status);

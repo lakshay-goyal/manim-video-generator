@@ -28,11 +28,11 @@ Independent critics that did not make the work check the plan and every scene. M
 ## Setup
 
 macOS: `brew install cairo pkgconf`. Linux: `apt install libcairo2-dev libpango1.0-dev pkg-config`.
-LaTeX and a system ffmpeg are not needed.
+LaTeX and a system ffmpeg are not needed. Node.js 22.18 or newer builds the interface and runs sign-in.
 
 ```bash
 uv sync
-cp .env.example .env      # then put your OPENROUTER_API_KEY in it
+cp .env.example .env      # then put your OPENROUTER_API_KEY and a BETTER_AUTH_SECRET in it
 (cd web && npm install && npm run build)
 uv run python -m server   # http://127.0.0.1:8420
 ```
@@ -44,6 +44,25 @@ Or from the terminal: `uv run python cli.py "Why is the sky blue?" --minutes 2`
 To improve a finished video, `uv run python cli.py --repair outputs/<folder>` re-checks every scene and has agents redo only the ones with problems (frozen or empty moments, unreadable text).
 
 The voice model (about 120 MB) downloads to `.models/` on first use. The command line keeps its videos, plans and scene code in `outputs/`.
+
+## Accounts
+
+Anyone can sign up with an email address and a password, or with Google or GitHub. Lessons belong to the account that made them, and only that account can open them. The front page is open to everybody; a question typed there is kept while you sign in.
+
+[better-auth](https://www.better-auth.com) keeps the accounts. It is a library for Node, so `python -m server` starts it as a program of its own (`web/auth/server.ts`), passes `/api/auth` on to it and asks it who sent a request. Its tables (`user`, `session`, `account`, `verification`) are in the same Postgres database and are created at the start.
+
+Google and GitHub are offered once their values are in `.env`. Restart the server after a change.
+
+| | Create it at | Callback address |
+|---|---|---|
+| Google | [Google Cloud console](https://console.cloud.google.com/apis/credentials) ▸ OAuth client ID ▸ Web application | `http://localhost:8420/api/auth/callback/google` |
+| GitHub | [Developer settings](https://github.com/settings/developers) ▸ OAuth Apps | `http://localhost:8420/api/auth/callback/github` |
+
+The callback address must match the one the app is opened at, so with these open http://localhost:8420, not 127.0.0.1. For `npm run dev`, use port 5420 instead: Google accepts several addresses, GitHub needs a second app.
+
+Email addresses are not checked and a forgotten password cannot be reset, because the app does not send email. To add both, give `emailVerification` and `emailAndPassword.sendResetPassword` in `web/auth/server.ts` a way to send it. For the same reason, someone who signed up with a password cannot later use Google or GitHub with that address: whoever made the account may not own it.
+
+Chats from before there were accounts, and imported videos, belong to nobody and are not shown. To give them all to an account, sign up, stop the server and run `uv run python -m server.claim you@example.com`.
 
 ## Changing a video
 
@@ -57,6 +76,7 @@ Everything is in Postgres. Videos are not stored: a video is rendered again from
 
 | Table | What |
 |---|---|
+| `user`, `session`, `account`, `verification` | Accounts, managed by better-auth |
 | `chats`, `messages` | The conversations |
 | `videos` | Title, settings, status and scenes of each video |
 | `video_sources` | What a finished video is rendered from: the plan (storyboard) and the Manim code of every scene. Also its log and a small thumbnail |
@@ -69,7 +89,7 @@ Old code is drawn with the current `tutor/kit/tutorkit.py`. When you change the 
 
 While a video is being made its files are in `outputs/`; they are removed once its code is saved, and kept if it fails.
 
-To bring in videos made with the command line, run `uv run python -m server.import_outputs` and restart the server; it copies their plans and code and leaves `outputs/` as it is.
+To bring in videos made with the command line, stop the server, run `uv run python -m server.import_outputs` and then `server.claim` (see [Accounts](#accounts)); it copies their plans and code and leaves `outputs/` as it is.
 
 Run one server per database: chats are held in memory while it runs.
 
@@ -90,6 +110,7 @@ docker compose exec -T db pg_dump -U tutor > backup.sql    # back up
 |---|---|
 | `web/` | React app (Vite, Tailwind). Colours and fonts are in `web/src/index.css` |
 | `server/` | FastAPI: chats, live updates, video jobs. `schemas.py` is the API contract, mirrored in `web/src/lib/types.ts` |
+| `server/auth.py`, `web/auth/server.ts` | Who is signed in: the link to better-auth, and its settings |
 | `server/tutor_chat.py` | The tutor in the chat; decides between a text answer, a new video and a change |
 | `server/database.py`, `server/schema.sql` | Everything that is kept, in Postgres |
 | `server/renders.py` | Renders a video from its stored code when someone opens it |
@@ -115,8 +136,8 @@ Models, effort and parallelism are set in `.env`; see `.env.example`. A model mu
 
 Scene agents write Python that runs on your machine. Code is checked against an import allowlist and runs without your API key in its environment, with a timeout. On macOS it also has no network access and can only write to its job folder and the temp folder. On Linux there is no OS sandbox, so run the app in a container, especially if other people can submit topics.
 
-The server has no login and listens only on this computer. Put it behind authentication before making it reachable by others: anyone who can open it can spend your OpenRouter credit and run generated code.
+The server listens only on this computer. Before making it reachable by others, serve it over HTTPS and set `BETTER_AUTH_URL` and `ALLOWED_HOSTS`. Signing in keeps lessons apart, but it does not limit who may use the app: anyone can sign up, and every account can spend your OpenRouter credit and have generated code run.
 
 ## Tests
 
-`uv run pytest -n 4` renders every template and runs the whole pipeline against a local stand-in for OpenRouter. No keys are needed. The server tests use throwaway databases in the Postgres container and are skipped without Docker. `cd web && npm run build` type checks the interface.
+`uv run pytest -n 4` renders every template and runs the whole pipeline against a local stand-in for OpenRouter. No keys are needed. The server tests use throwaway databases in the Postgres container and are skipped without Docker; those of sign-in also need `npm install` in `web/`. `cd web && npm run build` type checks the interface.

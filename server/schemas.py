@@ -83,6 +83,7 @@ class Message(BaseModel):
 
 class Chat(BaseModel):
     id: str = Field(default_factory=new_id)
+    user_id: str | None = None  # nobody can open a chat without one; see server/claim.py
     title: str
     created_at: float = Field(default_factory=time.time)
     updated_at: float = Field(default_factory=time.time)
@@ -138,4 +139,5 @@ class AppConfig(BaseModel):
     levels: list[Choice]
     qualities: list[Choice]
     voices: list[Choice]
+    providers: list[Literal["google", "github"]]  # to sign in with, beside email and password
     defaults: Options

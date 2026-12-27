@@ -80,6 +80,25 @@ def test_database_from_when_videos_were_files(database):
     assert database.thumbnail(chat.current_video) is None
 
 
+def test_database_from_before_accounts(database):
+    chat = make_chat()
+    database.save(chat)
+    with database._cursor() as cursor:
+        cursor.execute("ALTER TABLE chats DROP COLUMN user_id")
+    database.check()
+    assert database.load()[0].user_id is None
+    assert database.claim("me@example.com") is None  # there are no accounts yet
+    with database._cursor() as cursor:
+        cursor.execute('CREATE TABLE "user" (id text, email text)')
+        cursor.execute("""INSERT INTO "user" VALUES ('u1', 'me@example.com')""")
+    owned = make_chat()
+    owned.user_id = "u2"
+    database.save(owned)
+    assert database.claim("other@example.com") is None
+    assert database.claim(" Me@Example.com") == 1
+    assert {c.id: c.user_id for c in database.load()} == {chat.id: "u1", owned.id: "u2"}
+
+
 def test_source_comes_back_and_goes_with_its_chat(database):
     chat, other = make_chat(), make_chat()
     plan = VideoPlan(title="Tides π", audience="all", objectives=["Know"], recurring_elements=[],

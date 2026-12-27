@@ -163,10 +163,20 @@ class Studio:
         return folder / "final.mp4", folder / "captions.srt"
 
 
+class SignedIn:
+    """Stands in for Auth: the header `user` says who sent a request. See test_auth.py."""
+
+    async def user(self, request):
+        return request.headers.get("user")
+
+    async def close(self):
+        pass
+
+
 class Site:
     def __init__(self, database):
         self.database = database
-        self.app = server_app.create_app(database)
+        self.app = server_app.create_app(database, SignedIn())
         self.renders = self.app.state.service.renders
         self.server = Server(uvicorn.Config(
             self.app, port=0, log_level="warning", timeout_graceful_shutdown=5))
@@ -174,7 +184,8 @@ class Site:
         self.thread.start()
         until(lambda: self.server.started)
         port = self.server.servers[0].sockets[0].getsockname()[1]
-        self.http = httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=10)
+        self.http = httpx.Client(
+            base_url=f"http://127.0.0.1:{port}", timeout=10, headers={"user": "me"})
 
     def new(self, words="Why are there tides?", **options):
         r = self.http.post("/api/chats", json={"text": words, "options": options})
@@ -746,8 +757,8 @@ def test_work_lost_in_a_restart_is_marked(router, studio, database):
     until(lambda: (c := site.saved(chat_id)) and c["title"] == PLAN.title)
     site.stop()
     assert studio.cancelled == 1
-    half = Chat(title="t", messages=[Message(role="user", text="x"),
-                                     Message(role="assistant", status="streaming")])
+    half = Chat(user_id="me", title="t", messages=[
+        Message(role="user", text="x"), Message(role="assistant", status="streaming")])
     database.save(half)
 
     site = Site(database)
@@ -989,6 +1000,36 @@ def test_front_end_is_served(site, monkeypatch, tmp_path):
     assert site.http.get("/c/123").text == "<app>"
     assert "immutable" in site.http.get("/assets/a.js").headers["cache-control"]
     assert site.http.get("/%2e%2e/secret").text == "<app>"
+
+
+def test_chats_are_private(site, router, studio):
+    router.script = [VIDEO]
+    chat_id = site.new()
+    video = site.last(chat_id)["video"]["id"]
+    until(lambda: site.saved(chat_id)["user_id"] == "me")
+    chat, files = f"/api/chats/{chat_id}", f"/api/videos/{video}"
+    assert site.render(video)["status"] == "ready"
+    requests = [
+        ("GET", chat, None), ("PATCH", chat, {"title": "Mine"}), ("DELETE", chat, None),
+        ("POST", f"{chat}/messages", {"text": "Hi"}), ("POST", f"{chat}/current", {"video_id": video}),
+        ("POST", f"{chat}/retry", None), ("POST", f"{chat}/cancel", None),
+        ("GET", f"{chat}/events", None), ("POST", f"{files}/render", None),
+        ("GET", f"{files}/video", None), ("GET", f"{files}/captions", None),
+        ("GET", f"{files}/thumbnail", None), ("GET", f"{files}/scenes/1/code", None),
+    ]
+    # Every route on a chat or a video is in the list.
+    routes = {(method.upper(), path) for path, item in site.app.openapi()["paths"].items()
+              for method in item if "{" in path}
+    assert len(routes) == len(requests)
+    for method, path, body in requests:
+        assert site.http.request(method, path, json=body, headers={"user": "other"}).status_code == 404
+        assert site.http.request(method, path, json=body, headers={"user": ""}).status_code == 401
+    assert site.http.get("/api/chats", headers={"user": "other"}).json() == {"chats": []}
+    assert site.http.get("/api/chats", headers={"user": ""}).status_code == 401
+    r = site.http.post("/api/chats", json={"text": "Hi"}, headers={"user": ""})
+    assert r.status_code == 401 and r.json()["detail"] == "Sign in to continue."
+    assert site.chat(chat_id)["title"] == PLAN.title  # nothing changed
+    assert site.http.get("/api/config", headers={"user": ""}).status_code == 200
 
 
 def test_history_starts_with_a_question_and_reports_failures():

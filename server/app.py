@@ -17,6 +17,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from tutor.config import QUALITIES, ROOT
 from tutor.tts import VOICES
 
+from .auth import Auth, AuthError, providers
 from .chats import Busy, ChatService, StoreError, problem
 from .database import Database
 from .renders import CAPTIONS, VIDEO
@@ -42,15 +43,28 @@ CHECK = {"Cache-Control": "no-cache"}  # rendered again, a video can differ in a
 Id = Annotated[str, Path(pattern=r"^[0-9a-f]{32}$")]
 
 
-async def _find_chat(request: Request, chat_id: Id) -> Chat:
+async def _find_user(request: Request) -> str:
+    user_id = await request.app.state.auth.user(request)
+    if not user_id:
+        raise HTTPException(401, "Sign in to continue.")
+    return user_id
+
+
+TheUser = Annotated[str, Depends(_find_user)]  # an id
+
+
+# What belongs to someone else is answered like something that does not exist.
+
+
+async def _find_chat(request: Request, user_id: TheUser, chat_id: Id) -> Chat:
     chat = request.app.state.service.get(chat_id)
-    if not chat:
+    if not chat or chat.user_id != user_id:
         raise HTTPException(404, "This chat does not exist.")
     return chat
 
 
-async def _find_video(request: Request, video_id: Id) -> Video:
-    video = request.app.state.service.finished_video(video_id)
+async def _find_video(request: Request, user_id: TheUser, video_id: Id) -> Video:
+    video = request.app.state.service.finished_video(user_id, video_id)
     if not video:
         raise HTTPException(404, "This video does not exist.")
     return video
@@ -75,7 +89,7 @@ def _choices(values) -> list[Choice]:
     return [Choice(value=v, label=v[0].upper() + v[1:]) for v in values]
 
 
-def create_app(database: Database) -> FastAPI:
+def create_app(database: Database, auth: Auth) -> FastAPI:
     service = ChatService(database)
 
     @asynccontextmanager
@@ -83,10 +97,12 @@ def create_app(database: Database) -> FastAPI:
         await service.load()
         yield
         await service.close()
+        await auth.close()
 
     app = FastAPI(title="Manim Tutor", lifespan=lifespan, docs_url="/api/docs",
                   openapi_url="/api/openapi.json", redoc_url=None)
     app.state.service = service
+    app.state.auth = auth
     # This server runs generated code, so other sites must not reach it through a visitor's
     # browser. The check on the Host header stops DNS rebinding.
     hosts = os.environ.get("ALLOWED_HOSTS") or "localhost,127.0.0.1"
@@ -119,6 +135,11 @@ def create_app(database: Database) -> FastAPI:
     async def store_failed(request: Request, error: StoreError) -> JSONResponse:
         return JSONResponse({"detail": str(error)}, 503)
 
+    @app.exception_handler(AuthError)
+    async def auth_failed(request: Request, error: AuthError) -> JSONResponse:
+        # `message` is what better-auth calls it.
+        return JSONResponse({"detail": str(error), "message": str(error)}, 503)
+
     def rendered(video: Video, file: str, media_type: str, name: str | None = None) -> Response:
         path = service.renders.path(video.id, file)
         if not path:
@@ -127,6 +148,10 @@ def create_app(database: Database) -> FastAPI:
 
     # Routes that touch chats are async on purpose: chats belong to the event loop's thread.
 
+    @app.api_route("/api/auth/{path:path}", methods=["GET", "POST"], include_in_schema=False)
+    async def sign_in(request: Request) -> Response:
+        return await auth.forward(request)
+
     @app.get("/api/config")
     async def config() -> AppConfig:
         return AppConfig(
@@ -134,16 +159,17 @@ def create_app(database: Database) -> FastAPI:
             levels=_choices(get_args(Level)),
             qualities=_choices(QUALITIES),
             voices=[Choice(value=value, label=label) for label, value in VOICES.items()],
+            providers=providers(),
             defaults=Options(),
         )
 
     @app.get("/api/chats")
-    async def list_chats() -> ChatList:
-        return ChatList(chats=service.summaries())
+    async def list_chats(user_id: TheUser) -> ChatList:
+        return ChatList(chats=service.summaries(user_id))
 
     @app.post("/api/chats", status_code=201)
-    async def create_chat(body: SendMessage) -> Chat:
-        return service.create(*_checked(body))
+    async def create_chat(user_id: TheUser, body: SendMessage) -> Chat:
+        return service.create(user_id, *_checked(body))
 
     @app.get("/api/chats/{chat_id}")
     async def read_chat(chat: TheChat) -> Chat:

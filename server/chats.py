@@ -168,12 +168,16 @@ class ChatService:
     def get(self, chat_id: str) -> Chat | None:
         return self._chats.get(chat_id)
 
-    def summaries(self) -> list[ChatSummary]:
-        return sorted(map(summarize, self._chats.values()), key=lambda s: -s.updated_at)
+    def summaries(self, user_id: str) -> list[ChatSummary]:
+        chats = [c for c in self._chats.values() if c.user_id == user_id]
+        return sorted(map(summarize, chats), key=lambda s: -s.updated_at)
 
-    def finished_video(self, video_id: str) -> Video | None:
+    def finished_video(self, user_id: str, video_id: str) -> Video | None:
         found = self._find(video_id)
-        return found[1].video if found and found[1].video.status == "done" else None
+        if not found or found[0].user_id != user_id:
+            return None
+        video = found[1].video
+        return video if video.status == "done" else None
 
     def _find(self, video_id: str) -> tuple[Chat, Message] | None:
         for chat in self._chats.values():
@@ -227,8 +231,8 @@ class ChatService:
         self._push(chat)
         return chat
 
-    def create(self, text: str, options: Options) -> Chat:
-        chat = Chat(title=_first_title(text), options=options)
+    def create(self, user_id: str, text: str, options: Options) -> Chat:
+        chat = Chat(user_id=user_id, title=_first_title(text), options=options)
         self._chats[chat.id] = chat
         return self.send(chat, text, options)
 

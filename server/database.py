@@ -13,6 +13,7 @@ from pathlib import Path
 from uuid import UUID
 
 import psycopg
+from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
@@ -134,6 +135,32 @@ class Database:
 
     def close(self) -> None:
         self._pool.close()
+
+    def environment(self) -> dict[str, str]:
+        """How to connect, as the PG* variables that programs in other languages understand."""
+        with self._cursor() as cursor:
+            info, encrypted = cursor.connection.info, cursor.connection.pgconn.ssl_in_use
+        mode = conninfo_to_dict(self._url).get("sslmode")
+        if mode not in ("verify-ca", "verify-full"):  # then libpq does not check certificates
+            mode = "no-verify" if encrypted else "disable"
+        return {
+            "PGHOST": info.host, "PGPORT": str(info.port), "PGUSER": info.user,
+            "PGPASSWORD": info.password, "PGDATABASE": info.dbname, "PGSSLMODE": mode,
+        }
+
+    def claim(self, email: str) -> int | None:
+        """Give the chats without an owner to an account. Returns how many, or None without it."""
+        with self._cursor() as cursor:
+            if not cursor.execute("""SELECT to_regclass('"user"') AS t""").fetchone()["t"]:
+                return None  # sign-in was never started
+            user = cursor.execute(
+                'SELECT id FROM "user" WHERE email = %s', (email.strip().lower(),)
+            ).fetchone()
+            if not user:
+                return None
+            return cursor.execute(
+                "UPDATE chats SET user_id = %s WHERE user_id IS NULL", (user["id"],)
+            ).rowcount
 
     def load(self) -> list[Chat]:
         with self._cursor() as cursor:

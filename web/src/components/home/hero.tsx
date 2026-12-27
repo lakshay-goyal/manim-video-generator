@@ -1,11 +1,13 @@
 import { ArrowRightIcon, TriangleAlertIcon } from 'lucide-react';
-import { type ReactNode, useRef } from 'react';
+import { type ReactNode, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router';
 
 import { Composer, type ComposerHandle } from '@/components/composer';
 import { Button } from '@/components/ui/button';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
+import { keepDraft, loginUrl, takeDraft } from '@/lib/auth';
 import { useConfig } from '@/lib/config';
+import type { Options } from '@/lib/types';
 
 const EXAMPLES = [
   'Why is the sky blue?',
@@ -18,6 +20,22 @@ export function Hero() {
   const { config, error, reload } = useConfig();
   const composer = useRef<ComposerHandle>(null);
   const navigate = useNavigate();
+
+  useEffect(() => {
+    const draft = takeDraft();
+    if (draft) composer.current?.setText(draft);
+  }, []);
+
+  async function ask(text: string, options: Options) {
+    try {
+      const chat = await api.createChat(text, options);
+      await navigate(`/c/${chat.id}`);
+    } catch (e) {
+      if (!(e instanceof ApiError) || e.status !== 401) throw e;
+      keepDraft(text); // it is in the box again after signing in
+      await navigate(loginUrl('/'));
+    }
+  }
 
   return (
     <section aria-labelledby="hero-title" className="relative isolate border-b border-line">
@@ -59,10 +77,7 @@ export function Hero() {
           ) : null}
           <Composer
             config={config}
-            onSubmit={async (text, options) => {
-              const chat = await api.createChat(text, options);
-              await navigate(`/c/${chat.id}`);
-            }}
+            onSubmit={ask}
             placeholder="What do you want to understand?"
             ref={composer}
             variant="hero"

@@ -51,6 +51,10 @@ CREATE TABLE IF NOT EXISTS video_sources (
     thumbnail bytea NOT NULL    -- JPEG
 );
 
+-- The owner: an id in the table "user", which better-auth creates after this has run. Chats from
+-- before there were accounts have none; see server/claim.py.
+ALTER TABLE chats ADD COLUMN IF NOT EXISTS user_id text;
+
 -- Versions of a video.
 ALTER TABLE chats ADD COLUMN IF NOT EXISTS current_video uuid;
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS video_id uuid;  -- on screen when it was sent

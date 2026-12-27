@@ -1,6 +1,7 @@
 """Copies finished videos from outputs/ into the app: uv run python -m server.import_outputs
 
 Safe to run again: a video that is already there is skipped. outputs/ is left as it is.
+The videos belong to nobody until server.claim gives them to an account.
 """
 
 from __future__ import annotations

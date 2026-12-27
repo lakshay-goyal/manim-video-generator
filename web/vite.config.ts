@@ -7,6 +7,7 @@ export default defineConfig({
   resolve: { alias: { '@': '/src' } },
   server: {
     port: 5420,
-    proxy: { '/api': process.env.API_URL ?? 'http://127.0.0.1:8420' },
+    // The host stays the one in the address bar: signing in returns to it.
+    proxy: { '/api': { target: process.env.API_URL ?? 'http://127.0.0.1:8420', changeOrigin: false } },
   },
 });

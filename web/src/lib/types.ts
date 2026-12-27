@@ -85,6 +85,7 @@ export type Message = {
 
 export type Chat = {
   id: string;
+  user_id: string;
   title: string;
   created_at: number;
   updated_at: number;
@@ -108,11 +109,15 @@ export type ChatSummary = {
 
 export type Choice = { value: string; label: string };
 
+export type Provider = 'google' | 'github';
+
 export type AppConfig = {
   /** Why videos cannot be made right now, e.g. a missing API key. */
   problem: string | null;
   levels: Choice[];
   qualities: Choice[];
   voices: Choice[];
+  /** To sign in with, beside email and password. */
+  providers: Provider[];
   defaults: Options;
 };
