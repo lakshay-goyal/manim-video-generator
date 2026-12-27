@@ -1,0 +1,146 @@
+@import 'tailwindcss';
+@import '@fontsource-variable/geist/index.css';
+@import '@fontsource-variable/geist-mono/index.css';
+
+/* Black and white. Colour is kept for state only: ok, warn, bad. */
+@theme {
+  --font-sans: 'Geist Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'Geist Mono Variable', ui-monospace, monospace;
+
+  --color-canvas: #0a0a0a; /* page */
+  --color-panel: #111111; /* cards, panels */
+  --color-raised: #1a1a1a; /* inputs, menus, user bubbles */
+  --color-hover: #232323;
+  --color-line: #262626;
+  --color-line-strong: #3a3a3a;
+
+  --color-ink: #fafafa; /* text and primary buttons */
+  --color-ink-soft: #a8a8a8;
+  --color-ink-faint: #858585; /* 4.5:1 on panel; do not go darker for text */
+
+  --color-ok: #6fbf8b;
+  --color-warn: #d9ab56;
+  --color-bad: #ef7d74;
+
+  --radius-control: 8px;
+  --radius-panel: 12px;
+
+  --animate-shimmer: shimmer 1.6s linear infinite;
+  @keyframes shimmer {
+    from {
+      background-position: 200% 0;
+    }
+    to {
+      background-position: -200% 0;
+    }
+  }
+}
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    @apply bg-canvas text-ink font-sans antialiased;
+  }
+  ::selection {
+    background: #fafafa;
+    color: #0a0a0a;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-ink);
+    outline-offset: 2px;
+  }
+  button:not(:disabled),
+  [role='button'] {
+    cursor: pointer;
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-line-strong) transparent;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+/* Markdown written by the tutor. */
+@layer components {
+  .prose-chat > * + * {
+    margin-top: 0.75em;
+  }
+  .prose-chat :is(h1, h2, h3, h4) {
+    font-size: 1em;
+    font-weight: 600;
+  }
+  .prose-chat :is(ul, ol) {
+    padding-left: 1.4em;
+  }
+  .prose-chat ul {
+    list-style: disc;
+  }
+  .prose-chat ol {
+    list-style: decimal;
+  }
+  .prose-chat li + li {
+    margin-top: 0.25em;
+  }
+  .prose-chat li::marker {
+    color: var(--color-ink-faint);
+  }
+  .prose-chat a {
+    text-decoration: underline;
+    text-decoration-color: var(--color-line-strong);
+    text-underline-offset: 3px;
+  }
+  .prose-chat a:hover {
+    text-decoration-color: currentColor;
+  }
+  .prose-chat code {
+    font-family: var(--font-mono);
+    font-size: 0.9em;
+    background: var(--color-raised);
+    border-radius: 4px;
+    padding: 0.1em 0.3em;
+  }
+  .prose-chat pre {
+    overflow-x: auto;
+    background: var(--color-canvas);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-control);
+    padding: 0.75em;
+  }
+  .prose-chat pre code {
+    background: none;
+    padding: 0;
+  }
+  .prose-chat blockquote {
+    border-left: 2px solid var(--color-line-strong);
+    padding-left: 0.9em;
+    color: var(--color-ink-soft);
+  }
+  .prose-chat table {
+    display: block;
+    overflow-x: auto;
+    border-collapse: collapse;
+  }
+  .prose-chat :is(th, td) {
+    border: 1px solid var(--color-line);
+    padding: 0.3em 0.6em;
+    text-align: left;
+  }
+  .prose-chat hr {
+    border-color: var(--color-line);
+  }
+}

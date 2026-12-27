@@ -47,6 +47,31 @@ class RecurringElement(BaseModel):
     depiction: str = Field(description="Exact shape, colour name from the theme, and label.")
 
 
+class SceneChange(BaseModel):
+    number: int | None = Field(
+        description="Number of the current scene that this is or that it is made from, from 1. "
+        "Null for a new scene."
+    )
+    scene: ScenePlan | None = Field(
+        description="The complete changed or new scene. Null keeps the current scene as it is."
+    )
+    instructions: str = Field(
+        description="For a changed scene: what the animator must do to the current animation."
+    )
+
+
+class PlanChange(BaseModel):
+    title: str = Field(description="Title of the video; keep it unless the request is about it.")
+    recurring_elements: list[RecurringElement] | None = Field(
+        description="The complete new list, or null to keep the current one."
+    )
+    scenes: list[SceneChange] = Field(
+        description="Every scene of the changed video, in order. A current scene that is not "
+        "listed is removed."
+    )
+    summary: str = Field(description="What is different now, in one short sentence in the past tense.")
+
+
 class VideoPlan(BaseModel):
     title: str
     audience: str

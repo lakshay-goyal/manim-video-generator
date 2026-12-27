@@ -1,0 +1,20 @@
+# What the web app needs beside itself. `python -m server` starts it by itself.
+# The password is not secret: the port is open to this computer only.
+name: manim-tutor
+
+services:
+  # Chats, and the plan and code of every video. Not used when DATABASE_URL is set.
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: tutor
+      POSTGRES_PASSWORD: manim-tutor-local
+      POSTGRES_DB: tutor
+    ports:
+      - "127.0.0.1:${DATABASE_PORT:-8422}:5432"
+    volumes:
+      - db:/var/lib/postgresql/data
+    restart: unless-stopped
+
+volumes:
+  db:

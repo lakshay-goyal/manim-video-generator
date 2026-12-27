@@ -1,22 +1,29 @@
 [project]
 name = "manim-tutor"
 version = "0.1.0"
-description = "Prompt-to-video AI tutor: a master Claude agent plans, parallel Claude sub-agents animate with Manim."
+description = "Prompt-to-video AI tutor: a master agent plans, parallel sub-agents animate with Manim."
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
 dependencies = [
     "anthropic>=2.24,<3",
     "manim[typst]>=0.22.1,<0.23",
-    "streamlit>=1.69",
     "kokoro-onnx>=0.6.1",
     "soundfile>=0.13",
     "imageio-ffmpeg>=0.6",
     "pydantic>=2",
     "python-dotenv>=1",
+    "fastapi>=0.168.4",
+    "uvicorn>=0.58.0",
+    "psycopg[binary,pool]>=3.3.11",
 ]
 
 [dependency-groups]
-dev = ["pytest>=8", "pytest-xdist>=3", "ruff"]
+dev = [
+    "httpx>=0.29.0",
+    "pytest>=8",
+    "pytest-xdist>=3",
+    "ruff",
+]
 
 [tool.uv]
 package = false

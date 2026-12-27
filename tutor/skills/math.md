@@ -22,10 +22,18 @@ description: Typst maths syntax (fractions, integrals, matrices, aligned steps) 
 
 - Adjacent letters form one name: write `a b` for a times b. `ab` is an error.
 - Words must be quoted, including `"or"` and `"and"` (bare `or` prints a logic symbol).
+- Several terms: `x_(i j)`, `e^(-x)`. Without the parentheses only the first symbol is raised or lowered.
+- A dollar sign breaks the formula. Put money in a `label`.
 - No backslash commands. Use plain Python strings, single-quoted when the source contains double quotes.
 
 # Parts
-`eq = formula("{{ m : mass }} {{ c^2 : c2 }} = E")`, then `eq.select("mass").set_color(ACCENT)`. Put spaces inside the braces and around the colon.
+`eq = formula("{{ m : mass }} {{ c^2 : c2 }} = E")`, then `eq.select("mass").set_color(ACCENT)`. Put spaces inside the braces and around the colon. `select` only knows the names you defined; any other name is an error.
+
+```python
+formula("\\frac{a}{b} \\cdot mc^2")        # wrong: LaTeX commands, and mc is one unknown name
+formula("frac(a, b) dot m c^2")            # right
+formula('{{ "speed" : v }} = {{ "distance" : d }} / {{ "time" : t }}')   # right: words quoted, parts named
+```
 
 # Animating equations
 - Write a first equation with `Write(eq)`.
