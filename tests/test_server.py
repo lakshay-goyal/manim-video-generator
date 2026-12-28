@@ -1044,3 +1044,48 @@ def test_history_starts_with_a_question_and_reports_failures():
     assert [b["text"] for b in third["content"][1:]] == ["b", "c"]
     long = [Message(role=r, text=r) for _ in range(20) for r in ("user", "assistant")]
     assert tutor_chat.history(long[:-1])[0]["role"] == "user"
+
+
+def test_status_tells_whether_the_server_can_be_replaced(site, router, studio):
+    def status(**headers):
+        return site.http.get("/api/status", headers=headers).json()
+
+    assert status() == {"signed_in": True, "busy": False}
+    assert status(user="")["signed_in"] is False
+    router.script = [([make_video(topic="Tides", level="beginner", minutes=1)], "tool_use")]
+    studio.hold.clear()
+    chat = site.new()
+    until(lambda: studio.requests)
+    assert status()["busy"]
+    studio.hold.set()
+    video = site.last(chat)["video"]
+    until(lambda: not status()["busy"])
+
+    site.renders.path(video["id"], renders.VIDEO).unlink()  # as after a restart
+    studio.hold.clear()
+    site.render(video["id"])
+    assert status()["busy"]
+    studio.hold.set()
+    site.rendered(video["id"])
+    until(lambda: not status()["busy"])
+
+
+def test_behind_the_proxy_only_the_proxy_gets_in(database, monkeypatch):
+    monkeypatch.setenv("PROXY_SECRET", "s3cret")
+    seen = []
+
+    class Who(SignedIn):
+        async def user(self, request):
+            seen.append((request.client.host, "x-proxy-secret" in request.headers))
+
+    monkeypatch.setattr(SignedIn, "user", Who.user)
+    site = Site(database)
+    try:
+        assert site.http.get("/api/status").status_code == 403
+        assert site.http.get("/api/status", headers={"x-proxy-secret": "no"}).status_code == 403
+        assert not seen
+        headers = {"x-proxy-secret": "s3cret", "x-visitor": "203.0.113.7"}
+        assert site.http.get("/api/status", headers=headers).status_code == 200
+        assert seen == [("203.0.113.7", False)]  # and the secret goes no further
+    finally:
+        site.stop()

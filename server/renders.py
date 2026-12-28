@@ -57,6 +57,10 @@ class Renders:
         self._work: dict[str, _Work] = {}
         self._slot = asyncio.Semaphore(1)  # one video already uses every core
 
+    @property
+    def busy(self) -> bool:
+        return any(work.status != "failed" for work in self._work.values())
+
     def path(self, video_id: str, name: str) -> Path | None:
         """The file, or None if the video is not rendered at the moment."""
         path = self._root / video_id / name

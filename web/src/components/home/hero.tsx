@@ -17,7 +17,7 @@ const EXAMPLES = [
 ];
 
 export function Hero() {
-  const { config, error, reload } = useConfig();
+  const { config, error, waking, reload } = useConfig();
   const composer = useRef<ComposerHandle>(null);
   const navigate = useNavigate();
 
@@ -82,9 +82,12 @@ export function Hero() {
             ref={composer}
             variant="hero"
           />
+          <p className="mt-3 min-h-5 text-sm text-ink-soft" role="status">
+            {waking ? 'Waking up the tutor. This takes about half a minute.' : null}
+          </p>
         </div>
 
-        <ul aria-label="Example questions" className="mt-5 flex flex-wrap justify-center gap-2">
+        <ul aria-label="Example questions" className="mt-2 flex flex-wrap justify-center gap-2">
           {EXAMPLES.map((example) => (
             <li key={example}>
               <button

@@ -1,0 +1,10 @@
+*
+!tutor
+!server
+!web/auth
+!web/package.json
+!web/package-lock.json
+!pyproject.toml
+!uv.lock
+**/__pycache__
+**/.DS_Store
