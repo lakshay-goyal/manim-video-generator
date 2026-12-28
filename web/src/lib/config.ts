@@ -4,15 +4,23 @@ import { api } from './api';
 import type { AppConfig, Options } from './types';
 
 const OPTIONS_KEY = 'tutor.options';
+const SLOW_MS = 2_500; // a server that is on answers sooner; see web/proxy.ts
 
 /**
  * Loads the server's choices and problems, trying again until it answers. `error` is set while the
- * server cannot be reached; `reload` tries at once.
+ * server cannot be reached; `reload` tries at once. `waking` is set while the first answer takes
+ * long, as it does when the server has to be switched on.
  */
 export function useConfig() {
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [round, setRound] = useState(0);
+  const [slow, setSlow] = useState(false);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setSlow(true), SLOW_MS);
+    return () => clearTimeout(timer);
+  }, []);
 
   useEffect(() => {
     let stale = false;
@@ -38,7 +46,7 @@ export function useConfig() {
     };
   }, [round]);
 
-  return { config, error, reload: () => setRound((n) => n + 1) };
+  return { config, error, waking: slow && !config && !error, reload: () => setRound((n) => n + 1) };
 }
 
 /** The options last used in this browser, limited to choices the server still offers. */

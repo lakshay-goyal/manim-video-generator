@@ -1,0 +1,6 @@
+# Vercel builds only the interface and its proxy. Nothing else is uploaded, least of all .env.
+/*
+!/web
+/web/node_modules
+/web/dist
+.env*

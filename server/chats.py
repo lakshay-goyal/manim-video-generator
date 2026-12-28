@@ -165,6 +165,11 @@ class ChatService:
 
     # ---- reading
 
+    @property
+    def busy(self) -> bool:
+        """Whether something would be lost or interrupted if the server stopped now."""
+        return bool(self._work or self._unsaved or self._background or self.renders.busy)
+
     def get(self, chat_id: str) -> Chat | None:
         return self._chats.get(chat_id)
 

@@ -20,6 +20,7 @@ from tutor.tts import VOICES
 from .auth import Auth, AuthError, providers
 from .chats import Busy, ChatService, StoreError, problem
 from .database import Database
+from .proxied import OnlyFromProxy
 from .renders import CAPTIONS, VIDEO
 from .schemas import (
     AppConfig,
@@ -110,6 +111,8 @@ def create_app(database: Database, auth: Auth) -> FastAPI:
         TrustedHostMiddleware, allowed_hosts=[h.strip() for h in hosts.split(",") if h.strip()],
         www_redirect=False,
     )
+    if secret := (os.environ.get("PROXY_SECRET") or "").strip():
+        app.add_middleware(OnlyFromProxy, secret=secret)
 
     @app.exception_handler(RequestValidationError)
     async def invalid(request: Request, error: RequestValidationError) -> JSONResponse:
@@ -151,6 +154,11 @@ def create_app(database: Database, auth: Auth) -> FastAPI:
     @app.api_route("/api/auth/{path:path}", methods=["GET", "POST"], include_in_schema=False)
     async def sign_in(request: Request) -> Response:
         return await auth.forward(request)
+
+    @app.get("/api/status")
+    async def status(request: Request) -> dict:
+        """For web/proxy.ts, which can only replace a server that has nothing to do."""
+        return {"signed_in": bool(await auth.user(request)), "busy": service.busy}
 
     @app.get("/api/config")
     async def config() -> AppConfig:

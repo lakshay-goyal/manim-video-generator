@@ -104,6 +104,32 @@ docker compose exec db psql -U tutor                       # look around
 docker compose exec -T db pg_dump -U tutor > backup.sql    # back up
 ```
 
+## Deployment
+
+https://manim.lakshaygoyal.in runs on Vercel, with its database on Supabase.
+
+```
+browser ─▶ Vercel ─┬─ pages: web/dist
+                   └─ /api ─▶ web/proxy.ts ─▶ Vercel Sandbox: python -m server ─▶ Supabase
+```
+
+Making a video takes many minutes of computing and chats are held in memory, which a Vercel Function cannot do. So the server runs in a [Vercel Sandbox](https://vercel.com/docs/sandbox), a small machine of its own. `web/proxy.ts` switches it on when somebody visits and it goes off 10 minutes after the last request. The first visitor after that waits about half a minute.
+
+| Changed | To deploy it |
+|---|---|
+| `web/` | `npx vercel deploy --prod` |
+| `server/`, `tutor/`, `web/auth/`, dependencies | `./deploy/push-image.sh`, which needs Docker. The next sandbox that starts runs it |
+
+Both need `npx vercel login` and `npx vercel link` once. Settings are the environment variables of the Vercel project; `PASSED_ON` in `web/proxy.ts` lists those that the server gets to see. They take effect with the next deployment and the next sandbox.
+
+Limits of the free plans:
+
+- A sandbox runs for 45 minutes at most, and a video that is not finished by then has to be made again. A new video gets a new sandbox unless enough time is left. `SCENE_VARIANTS=1` keeps videos short enough to make.
+- There are 5 hours of processor time a month. When they are used up, `/api` answers with an error until they renew, and only the front page works. Other Vercel projects are not affected.
+- Supabase pauses a project that is not used for a week. Its dashboard switches it on again.
+
+The tables are in a schema of their own, `tutor`, which the role in `DATABASE_URL` uses. Do not move them to `public`: Supabase offers that schema through its public API.
+
 ## Where things are
 
 | Path | What |
@@ -111,6 +137,7 @@ docker compose exec -T db pg_dump -U tutor > backup.sql    # back up
 | `web/` | React app (Vite, Tailwind). Colours and fonts are in `web/src/index.css` |
 | `server/` | FastAPI: chats, live updates, video jobs. `schemas.py` is the API contract, mirrored in `web/src/lib/types.ts` |
 | `server/auth.py`, `web/auth/server.ts` | Who is signed in: the link to better-auth, and its settings |
+| `web/proxy.ts`, `server/proxied.py`, `Dockerfile` | Running on Vercel; see [Deployment](#deployment) |
 | `server/tutor_chat.py` | The tutor in the chat; decides between a text answer, a new video and a change |
 | `server/database.py`, `server/schema.sql` | Everything that is kept, in Postgres |
 | `server/renders.py` | Renders a video from its stored code when someone opens it |
