@@ -15,7 +15,7 @@ function SceneIcon({ scene, making }: { scene: Scene; making: boolean }) {
     return <TextIcon className={cn(className, 'text-warn')} aria-label="Ready, simplified" />;
   if (!making)
     return <CircleDashedIcon className={cn(className, 'text-ink-faint')} aria-label="Not finished" />;
-  if (scene.state === 'working')
+  if (scene.state === 'working' || (scene.state === 'draft' && scene.writing))
     return <Loader2Icon className={cn(className, 'animate-spin text-ink')} aria-label="In progress" />;
   return <CircleIcon className={cn(className, 'text-line-strong')} aria-label="Waiting" />;
 }
@@ -26,6 +26,7 @@ export function SceneList({ video, className }: { video: Video; className?: stri
   return (
     <ol className={cn('grid', className)}>
       {video.scenes.map((scene, i) => {
+        if (!scene.title) return null; // a draft whose title is not written yet
         const detail =
           scene.state === 'simplified'
             ? SIMPLIFIED_NOTE
@@ -43,7 +44,7 @@ export function SceneList({ video, className }: { video: Video; className?: stri
               <p
                 className={cn(
                   'text-[13px] leading-5 break-words',
-                  scene.state === 'waiting' ? 'text-ink-soft' : 'text-ink',
+                  scene.state === 'waiting' || scene.state === 'draft' ? 'text-ink-soft' : 'text-ink',
                 )}
               >
                 {scene.title}

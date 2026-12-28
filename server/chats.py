@@ -20,12 +20,12 @@ from .database import Database
 from .jobs import VideoJob, remove_folder
 from .publish import publish, scene_starts
 from .renders import Renders
-from .schemas import Chat, ChatSummary, Message, Options, Video
+from .schemas import Chat, ChatSummary, CodeEdit, Message, Options, Thought, Video
 
 logger = logging.getLogger("uvicorn.error")
 
 RESTARTED = "The server restarted while this was being made."
-POLL_SECONDS = 0.5  # how often a running video is looked at
+POLL_SECONDS = 0.1  # how often a running video is looked at
 PUSH_SECONDS = 0.1  # shortest time between two updates to one page
 PING_SECONDS = 15
 SAVE_AGAIN_SECONDS = 2  # first pause after a failed save; it doubles up to a minute
@@ -86,6 +86,23 @@ def summarize(chat: Chat) -> ChatSummary:
     )
 
 
+def _units(text: str) -> int:
+    """Length as JavaScript counts it."""
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def code_edit(video_id: str, scene: int, old: str | None, new: str) -> CodeEdit:
+    """What turns `old` into `new`. Code grows many times a second, so only the difference is sent."""
+    if old is None:
+        return CodeEdit(video_id=video_id, scene=scene, at=0, remove=None, text=new)
+    head = len(os.path.commonprefix([old, new]))
+    rest = old[head:], new[head:]
+    tail = len(os.path.commonprefix([r[::-1] for r in rest]))
+    gone, text = (r[: len(r) - tail] for r in rest)
+    return CodeEdit(
+        video_id=video_id, scene=scene, at=_units(old[:head]), remove=_units(gone), text=text)
+
+
 class _Page:
     """One open event stream. It remembers what changed, not every change, so it cannot pile up."""
 
@@ -93,6 +110,8 @@ class _Page:
         self.wake = asyncio.Event()
         self.everything = True
         self.messages: dict[str, None] = {}
+        self.code: dict[tuple[str, int], str] = {}  # what the page has, by video and scene
+        self.thoughts: dict[tuple[str, int | None], str] = {}
 
     def notify(self, message: Message | None) -> None:
         if message:
@@ -213,12 +232,34 @@ class ChatService:
                 else:
                     for message in [m for m in chat.messages if m.id in changed]:
                         yield f"event: message\ndata: {message.model_dump_json()}\n\n"
+                for event in self._live(chat, page):
+                    kind = "code" if isinstance(event, CodeEdit) else "thought"
+                    yield f"event: {kind}\ndata: {event.model_dump_json()}\n\n"
                 await asyncio.sleep(PUSH_SECONDS)
         finally:
             pages = self._pages.get(chat.id, set())
             pages.discard(page)
             if not pages:
                 self._pages.pop(chat.id, None)
+
+    def _live(self, chat: Chat, page: _Page) -> list[CodeEdit | Thought]:
+        """What the page lacks of the code that is being written, and of what the model thinks. They
+        are not part of a message, because those are sent whole, and code would make them large."""
+        job = self._jobs.get(chat.id)
+        video = next((m.video for m in chat.messages if m.video and m.video.status == "running"), None)
+        if not job or not video:
+            return []
+        events = []
+        for scene, text in job.thoughts.items():
+            if text != page.thoughts.get((video.id, scene), ""):
+                page.thoughts[video.id, scene] = text
+                events.append(Thought(video_id=video.id, scene=scene, text=text))
+        for scene, code in enumerate(job.codes):
+            before = page.code.get((video.id, scene))
+            if code and code != before:
+                events.append(code_edit(video.id, scene, before, code))
+                page.code[video.id, scene] = code
+        return events
 
     # ---- changes asked for by the user
 
@@ -552,10 +593,13 @@ class ChatService:
             logger.warning("The code of video %s remains stored: %s", video.id, explain(e))
 
     def _show_progress(self, chat: Chat, message: Message, video: Video, job: VideoJob) -> None:
-        planned = video.title is not None
-        if not job.update(video):
+        planned, changed = job.planned, job.update(video)
+        if job.went_on():
+            for page in self._pages.get(chat.id, ()):
+                page.wake.set()
+        if not changed:
             return
-        if planned or video.title is None:
+        if planned or not job.planned:
             self._push(chat, message)
             return
         first = next(m for m in chat.messages if m.role == "user")

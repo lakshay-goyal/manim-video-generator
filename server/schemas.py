@@ -34,10 +34,30 @@ class SceneView(BaseModel):
     goal: str
     beats: list[BeatView]
     start: float  # seconds into the video: estimated while it is made, measured once it is done
-    state: Literal["waiting", "working", "done", "simplified"] = "waiting"
+    # A draft is still being planned: its text can be unfinished, and there can be more scenes later.
+    state: Literal["draft", "waiting", "working", "done", "simplified"] = "waiting"
+    writing: bool = False  # the model is writing it right now: its text in a draft, else its code
     detail: str = ""  # what its agent is doing now
     # In a changed version: what happened to the scene.
     change: Literal["kept", "changed", "new"] | None = None
+
+
+class CodeEdit(BaseModel):
+    """An event: what changed in the Manim code of a scene since the last one on the same stream."""
+
+    video_id: str
+    scene: int  # from 0
+    at: int  # where, in UTF-16 units, which is how JavaScript counts
+    remove: int | None  # this many units; None replaces everything there is
+    text: str  # and puts this there
+
+
+class Thought(BaseModel):
+    """An event: what the model is thinking at the moment. It is shown and then forgotten."""
+
+    video_id: str
+    scene: int | None  # from 0; None while the lesson is planned
+    text: str  # replaces the one before; empty when it has stopped thinking
 
 
 VideoStatus = Literal["queued", "running", "done", "failed", "cancelled"]

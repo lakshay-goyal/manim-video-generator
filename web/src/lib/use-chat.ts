@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { api, ApiError, subscribe } from './api';
-import type { Chat, Message, Options } from './types';
+import type { Chat, CodeEdit, LiveCode, Message, Options, Thought } from './types';
 import { isChatBusy } from './utils';
 
 // A proxy can keep the event stream open after the server behind it is gone. These are how long to
@@ -21,12 +21,47 @@ function withMessage(chat: Chat, message: Message): Chat {
   };
 }
 
+/** What is shown of a video only while it is made: code and thoughts by the index of the scene. */
+export type Live = {
+  codes: Record<number, LiveCode>;
+  thoughts: Record<number, string>;
+  /** About the plan. */
+  thought: string;
+};
+export const NOTHING_LIVE: Live = { codes: {}, thoughts: {}, thought: '' };
+
+function withCode(all: Record<string, Live>, edit: CodeEdit): Record<string, Live> {
+  const video = all[edit.video_id] ?? NOTHING_LIVE;
+  const known = edit.remove === null ? undefined : video.codes[edit.scene];
+  const before = known?.text ?? '';
+  const text = before.slice(0, edit.at) + edit.text + before.slice(edit.at + (edit.remove ?? 0));
+  return {
+    ...all,
+    [edit.video_id]: {
+      ...video,
+      codes: { ...video.codes, [edit.scene]: { text, cursor: edit.at + edit.text.length, since: known?.since ?? Date.now() } },
+    },
+  };
+}
+
+function withThought(all: Record<string, Live>, { video_id, scene, text }: Thought): Record<string, Live> {
+  const video = all[video_id] ?? NOTHING_LIVE;
+  return {
+    ...all,
+    [video_id]:
+      scene === null
+        ? { ...video, thought: text }
+        : { ...video, thoughts: { ...video.thoughts, [scene]: text } },
+  };
+}
+
 /**
  * One chat, kept up to date by the server. Use it in a component with `key={id}`, so that a
  * different chat starts from nothing.
  */
 export function useChat(id: string) {
   const [chat, setChat] = useState<Chat | null>(null);
+  const [live, setLive] = useState<Record<string, Live>>({}); // by video
   const [missing, setMissing] = useState(false);
   const [error, setError] = useState<string | null>(null); // why there is no connection
   const reconnect = useRef<() => void>(() => {});
@@ -71,9 +106,17 @@ export function useChat(id: string) {
           lastEvent.current = Date.now();
           if (!closed) setChat((c) => c && withMessage(c, m));
         },
-        state: (live) => {
+        code: (edit) => {
+          lastEvent.current = Date.now();
+          if (!closed) setLive((all) => withCode(all, edit));
+        },
+        thought: (thought) => {
+          lastEvent.current = Date.now();
+          if (!closed) setLive((all) => withThought(all, thought));
+        },
+        state: (connected) => {
           if (closed) return;
-          if (live) {
+          if (connected) {
             attempts = 0;
             setError(null);
           } else {
@@ -161,5 +204,5 @@ export function useChat(id: string) {
     [id],
   );
 
-  return { chat, missing, error, reconnect: () => reconnect.current(), send, choose, retry, cancel, rename };
+  return { chat, live, missing, error, reconnect: () => reconnect.current(), send, choose, retry, cancel, rename };
 }

@@ -7,6 +7,7 @@ plan (master agent)  ->  for every scene in parallel: narration audio -> scene a
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import re
 import time
@@ -64,6 +65,10 @@ class SceneStatus:
     state: str = "waiting"  # waiting | working | done | simplified
     detail: str = ""
     change: str | None = None  # in a revision: kept | changed | new
+    # The Manim code so far, and whether the model is writing it at this moment. Set together, as
+    # one tuple, because another thread reads them.
+    code: tuple[str, bool] = ("", False)
+    thought: str = ""  # what its agent is thinking right now
 
 
 @dataclass
@@ -71,6 +76,10 @@ class Progress:
     """Live state, written by the pipeline and read by the UI thread."""
 
     stage: str = "Starting"
+    # The plan while it is written, and which of its scenes is being written, if any. It is like a
+    # VideoPlan, but may lack anything. One tuple, for the same reason as SceneStatus.code.
+    draft: tuple[dict, int | None] | None = None
+    thought: str = ""  # what the master agent is thinking right now
     plan: VideoPlan | None = None
     summary: str | None = None  # of a revision: what is different
     starts: list[float] = field(default_factory=list)  # estimated scene start times
@@ -103,10 +112,40 @@ def _estimated_starts(plan: VideoPlan) -> list[float]:
     return starts
 
 
-async def _narrate(scene: ScenePlan, voice: str) -> tuple[list[np.ndarray], list[float]]:
-    """The audio of each beat, and how long the beat lasts on screen."""
-    audio = [await tts.synthesize_async(b.narration, voice) for b in scene.beats]
-    return audio, [len(a) / tts.SAMPLE_RATE + BEAT_PAUSE for a in audio]
+class _Narrator:
+    """Records narration, ahead of time where possible: agents cannot begin without it, while the
+    processor has nothing to do as long as the plan is being checked."""
+
+    def __init__(self, voice: str):
+        self._voice = voice
+        self._takes: dict[str, asyncio.Task] = {}
+        self._booth = asyncio.Semaphore(1)  # so that what is still in line can be called off
+
+    async def _record(self, text: str) -> np.ndarray:
+        async with self._booth:
+            return await tts.synthesize_async(text, self._voice)
+
+    def prepare(self, texts: list[str]) -> None:
+        """Start on these, and drop what is not among them: the plan was changed."""
+        for old in self._takes.keys() - set(texts):
+            self._takes.pop(old).cancel()
+        for text in texts:
+            if text not in self._takes:
+                self._takes[text] = asyncio.create_task(self._record(text))
+
+    async def narrate(self, scene: ScenePlan) -> tuple[list[np.ndarray], list[float]]:
+        """The audio of each beat, and how long the beat lasts on screen."""
+        audio = []
+        for beat in scene.beats:
+            if beat.narration not in self._takes:
+                self._takes[beat.narration] = asyncio.create_task(self._record(beat.narration))
+            audio.append(await asyncio.shield(self._takes[beat.narration]))
+        return audio, [len(a) / tts.SAMPLE_RATE + BEAT_PAUSE for a in audio]
+
+    async def aclose(self) -> None:
+        for take in self._takes.values():
+            take.cancel()
+        await asyncio.gather(*self._takes.values(), return_exceptions=True)
 
 
 def _clip(result: RenderResult, scene: ScenePlan, audio: list[np.ndarray]) -> compose.Clip:
@@ -130,10 +169,11 @@ async def render(
     Returns (final.mp4, captions.srt). The folder is laid out like a job folder.
     """
     renderer = Renderer(settings.max_renders, settings.render_timeout)
+    narrator = _Narrator(voice)
 
     async def make_clip(i: int) -> compose.Clip:
         scene = plan.scenes[i]
-        audio, durations = await _narrate(scene, voice)
+        audio, durations = await narrator.narrate(scene)
         result = await renderer.render(
             code[i], durations, folder / "scenes" / f"{i + 1:02d}" / "final", QUALITIES[quality]
         )
@@ -147,6 +187,8 @@ async def render(
             tasks = [group.create_task(make_clip(i)) for i in range(len(plan.scenes))]
     except ExceptionGroup as e:
         raise _cause(e) from e
+    finally:
+        await narrator.aclose()
     return await asyncio.to_thread(compose.compose, [t.result() for t in tasks], folder)
 
 
@@ -190,6 +232,23 @@ async def _run(
         progress.stage = text
         log(text)
 
+    settled: list = []  # the scenes of the last complete draft
+
+    def on_draft(draft: dict, complete: bool) -> None:
+        nonlocal settled
+        scenes, at = draft.get("scenes") or [], None
+        if not complete:
+            at = len(scenes) - 1 if scenes else None
+            if settled:  # an improved version replaces it scene by scene, each once it is written
+                scenes = scenes[:-1] + settled[max(0, len(scenes) - 1):]
+        else:
+            settled = scenes
+            narrator.prepare([b["narration"] for s in scenes for b in s["beats"]])
+        progress.draft = draft | {"scenes": scenes}, at
+
+    def think(text: str) -> None:
+        progress.thought = text
+
     settings.check()
     client = make_client()  # before the job folder exists, so a missing key leaves nothing behind
     repair = isinstance(request, Repair)
@@ -206,22 +265,24 @@ async def _run(
         job = _job_dir(request.topic)
     progress.job = job
     renderer = Renderer(settings.max_renders, settings.render_timeout)
+    narrator = _Narrator(request.voice)
     agents = asyncio.Semaphore(settings.max_agents)
     failures: list[str] = []
 
-    async with client:
+    async with client, contextlib.aclosing(narrator):
         if revision:
             stage("Planning the change")
             changed = await planner.change_plan(
                 client, settings, progress.usage, revision.plan, revision.change,
-                may_keep_all=request != revision.original,
+                may_keep_all=request != revision.original, on_draft=on_draft, think=think,
             )
             plan, changes = planner.apply_change(revision.plan, changed), changed.scenes
             progress.summary = changed.summary.strip()
         elif not repair:
             stage("Planning the lesson")
             plan = await planner.plan_video(
-                client, settings, progress.usage, request.topic, request.level, request.minutes
+                client, settings, progress.usage, request.topic, request.level, request.minutes,
+                on_draft, stage, think,
             )
         if not repair:
             (job / "plan.json").write_text(plan.model_dump_json(indent=2))
@@ -246,19 +307,26 @@ async def _run(
                 status.detail = text
                 log(f"scene {i + 1}: {text}")
 
+            def show(code: str, writing: bool) -> None:
+                status.code = code, writing
+
+            def ponder(text: str) -> None:
+                status.thought = text
+
             async with agents:
                 status.state = "working"
                 # Audio first: the agent animates to the real length of each narration beat.
                 say("recording narration")
-                audio, durations = await _narrate(scene, request.voice)
+                audio, durations = await narrator.narrate(scene)
 
                 result: RenderResult | None = None
                 try:
                     code = current if as_before else await scene_agent.build_scene(
                         client, settings, progress.usage, renderer, plan, i, durations,
                         progress.starts[i], workdir, say, current,
-                        instructions if status.change == "changed" else "",
+                        instructions if status.change == "changed" else "", show, ponder,
                     )
+                    show(code, False)
                     say("final render")
                     result = await renderer.render(
                         code, durations, workdir / "final", QUALITIES[request.quality]

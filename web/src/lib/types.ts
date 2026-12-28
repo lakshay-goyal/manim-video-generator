@@ -21,12 +21,39 @@ export type Scene = {
   beats: { narration: string; key_phrase: string }[];
   /** Seconds into the video: estimated while it is made, measured once it is done. */
   start: number;
-  state: 'waiting' | 'working' | 'done' | 'simplified';
+  /** A draft is still being planned: its text can be unfinished, and more scenes can follow. */
+  state: 'draft' | 'waiting' | 'working' | 'done' | 'simplified';
+  /** The model is writing it right now: its text in a draft, else its code. */
+  writing: boolean;
   /** What its agent is doing now. */
   detail: string;
   /** In a changed version: what happened to the scene. */
   change: 'kept' | 'changed' | 'new' | null;
 };
+
+/** What changed in the code of a scene since the last event of the same stream. */
+export type CodeEdit = {
+  video_id: string;
+  /** From 0. */
+  scene: number;
+  at: number;
+  /** How many characters go; null replaces everything there is. */
+  remove: number | null;
+  /** What comes in their place. */
+  text: string;
+};
+
+/** What the model is thinking at the moment. */
+export type Thought = {
+  video_id: string;
+  /** From 0; null while the lesson is planned. */
+  scene: number | null;
+  /** Replaces the one before; empty when it has stopped thinking. */
+  text: string;
+};
+
+/** Code that is being written. `cursor` is where it changed last, `since` when its first part came. */
+export type LiveCode = { text: string; cursor: number; since: number };
 
 export type VideoStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
 

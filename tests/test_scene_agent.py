@@ -72,7 +72,8 @@ def agent(monkeypatch, tmp_path):
     monkeypatch.setattr(scene_agent, "hint", lambda error: "use this" * ("Boom" in error))
     servers = []
 
-    def run(replies, results, current=None, turns=12, reviews=(), variants=1, added=""):
+    def run(replies, results, current=None, turns=12, reviews=(), variants=1, added="",
+            show=lambda code, writing: None):
         verdicts = iter(reviews)
 
         async def critique(*args):
@@ -124,7 +125,7 @@ def agent(monkeypatch, tmp_path):
             ) as client:
                 return await scene_agent.build_scene(
                     client, Settings(max_turns=turns, variants=variants), Usage(), renderer, PLAN, 0, [3.0], 0.0,
-                    tmp_path, lambda _: None, current)
+                    tmp_path, lambda _: None, current, show=show)
 
         try:
             outcome = asyncio.run(go())
@@ -361,3 +362,27 @@ def test_reviewers_know_which_drawings_are_deliberate(agent, monkeypatch):
     _, seen, _ = agent(replies, [ISSUE] * 3, variants=2, turns=2, added="- Beat 0: a long bar")
     assert len(briefs) == 2 and all("ask to correct it" in b and "a long bar" in b for b in briefs)
     assert "keep them:\\n- Beat 0: a long bar" in json.dumps(seen[-1]["messages"])
+
+
+def test_code_can_be_followed_while_it_is_written(agent, monkeypatch):
+    monkeypatch.setattr(scene_agent, "SHOW_SECONDS", 0)
+    seen = []
+    fix = [call("edit_scene", edits=[{"old_text": "v1", "new_text": "v2"}])], "tool_use"
+    code, _, _ = agent([render(), fix, DONE], [ISSUE, OK], show=lambda *state: seen.append(state))
+    assert seen == [(CODE, True), (CODE, False), (code, True), (code, False)]
+
+
+def test_half_written_calls_already_show():
+    written = scene_agent._written
+    assert written("render_scene", '{"code": "from tutorkit\\nimp', "old") == "from tutorkit\nimp"
+    edit = '{"edits": [{"old_text": "v1", "new_text": "ver'
+    assert written("edit_scene", edit, "a v1 b") == "a ver b"
+    assert written("edit_scene", '{"edits": [{"old_text": "v', "a v1 b") == "a v1 b"
+    assert written("render_scene", "", "old") is None and written("read_skill", '{"name": "m"}', "") is None
+
+
+def test_reply_that_never_ends_is_stopped(agent, monkeypatch):
+    monkeypatch.setattr(scene_agent, "RUNAWAY", 500)
+    code, seen, rendered = agent([render(CODE + "# again" * 200), render(), DONE], [OK])
+    assert code == CODE and rendered == [CODE]
+    assert "cut off" in last(seen[1]) and "Turns left: 11" in last(seen[1])

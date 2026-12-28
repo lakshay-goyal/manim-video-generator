@@ -85,7 +85,7 @@ function Notice({ title, children }: { title: string; children: ReactNode }) {
 function ChatView({ id }: { id: string }) {
   const navigate = useNavigate();
   const { config } = useConfig();
-  const { chat, missing, error, reconnect, send, choose, retry, cancel, rename } = useChat(id);
+  const { chat, live, missing, error, reconnect, send, choose, retry, cancel, rename } = useChat(id);
   const wide = useWide();
   const [pane, setPane] = useState<'chat' | 'lesson'>('chat');
   const [renaming, setRenaming] = useState(false);
@@ -170,6 +170,7 @@ function ChatView({ id }: { id: string }) {
     <Workspace
       config={config}
       key={video.id}
+      live={live[video.id]}
       onRetry={last?.video?.id === video.id && !isBusy(last) ? retry : undefined}
       currentId={currentId}
       lessons={lessons.map(

@@ -1,4 +1,4 @@
-import { CheckIcon, ChevronDownIcon, ClapperboardIcon, CodeIcon, DownloadIcon, HistoryIcon, ListVideoIcon, PlayIcon } from 'lucide-react';
+import { CheckIcon, ChevronDownIcon, ClapperboardIcon, CodeIcon, DownloadIcon, HistoryIcon, ListVideoIcon, Loader2Icon, PlayIcon } from 'lucide-react';
 import { Tabs } from 'radix-ui';
 import { useRef, useState, type ReactNode } from 'react';
 
@@ -6,13 +6,15 @@ import { Button, buttonClass } from '@/components/ui/button';
 import { Menu } from '@/components/ui/menu';
 import { downloadUrl } from '@/lib/api';
 import type { AppConfig, Video } from '@/lib/types';
+import { NOTHING_LIVE, type Live } from '@/lib/use-chat';
 import { useRender } from '@/lib/use-render';
 import { clock } from '@/lib/utils';
 import type { Version } from '@/lib/versions';
 
 import { CodeTab } from './code-tab';
-import { isMaking } from './scene-list';
-import { StoryboardTab } from './storyboard-tab';
+import { isMaking, isReady } from './scene-list';
+import { StoryboardSkeleton, StoryboardTab } from './storyboard-tab';
+import { useElapsed } from './use-elapsed';
 import { VideoTab } from './video-tab';
 
 const panelClass =
@@ -38,11 +40,37 @@ export function EmptyWorkspace() {
   );
 }
 
+/** Shows on a tab that something is being written there. */
+function LiveDot() {
+  return (
+    <span className="size-1.5 animate-caret rounded-full bg-ink" role="img" aria-label="Being written now" />
+  );
+}
+
+/** What is going on, wherever one looks at the lesson while it is made. */
+function Making({ video }: { video: Video }) {
+  const elapsed = useElapsed(video);
+  const ready = video.scenes.filter(isReady).length;
+  return (
+    <>
+      <span className="flex min-w-0 items-center gap-2">
+        <Loader2Icon className="size-3 shrink-0 animate-spin" aria-hidden />
+        <span className="truncate">{video.stage}</span>
+      </span>
+      <span className="shrink-0 tabular-nums">
+        {ready > 0 ? `${ready} of ${video.scenes.length} ready · ` : ''}
+        {video.started_at ? clock(elapsed) : null}
+      </span>
+    </>
+  );
+}
+
 /** One video of the chat. Give it `key={video.id}`.
  *
  * `lessons` has the video to show for each lesson of the chat, `versions` those of this one. */
 export function Workspace({
   video,
+  live = NOTHING_LIVE,
   lessons,
   versions,
   currentId,
@@ -52,6 +80,8 @@ export function Workspace({
   onRetry,
 }: {
   video: Video;
+  /** What is being written. */
+  live?: Live;
   lessons: Video[];
   versions: Version[];
   currentId: string | null;
@@ -60,7 +90,13 @@ export function Workspace({
   onOpenHistory: () => void;
   onRetry?: () => Promise<void>;
 }) {
-  const [tab, setTab] = useState('video');
+  // Until a tab is chosen, the view goes along with the work: storyboard, code, video.
+  const [picked, setTab] = useState<string | null>(null);
+  const making = isMaking(video);
+  const drafting = making && video.scenes.some((s) => s.state === 'draft');
+  const coding = making && Object.keys({ ...live.thoughts, ...live.codes }).length > 0;
+  const tab =
+    picked ?? (coding ? 'code' : making && (live.thought || video.scenes.length > 0) ? 'storyboard' : 'video');
   const lesson = lessons.findIndex((v) => v.id === video.id || versions.some((x) => x.video.id === v.id));
   const version = versions.find((v) => v.video.id === video.id);
   const older = version && currentId && video.id !== currentId && versions.some((v) => v.video.id === currentId);
@@ -96,10 +132,12 @@ export function Workspace({
             <Tabs.Trigger className={triggerClass} value="storyboard">
               <ClapperboardIcon aria-hidden />
               Storyboard
+              {drafting ? <LiveDot /> : null}
             </Tabs.Trigger>
             <Tabs.Trigger className={triggerClass} value="code">
               <CodeIcon aria-hidden />
               Code
+              {making && !drafting && video.scenes.some((s) => s.writing) ? <LiveDot /> : null}
             </Tabs.Trigger>
           </Tabs.List>
           <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
@@ -184,31 +222,36 @@ export function Workspace({
         </Tabs.Content>
         <Tabs.Content className="min-h-0 flex-1 overflow-y-auto -outline-offset-2" value="storyboard">
           {video.scenes.length > 0 ? (
-            <StoryboardTab onSeek={done ? seek : undefined} video={video} />
+            <StoryboardTab onSeek={done ? seek : undefined} thought={making ? live.thought : ''} video={video} />
+          ) : making ? (
+            <StoryboardSkeleton
+              text={video.started_at ? 'Thinking about how to teach this' : 'Starts when the video before it is finished'}
+              thought={live.thought}
+            />
           ) : (
-            <Empty>
-              {isMaking(video)
-                ? 'The storyboard appears once the lesson is planned.'
-                : 'This lesson was not planned, so there is no storyboard.'}
-            </Empty>
+            <Empty>This lesson was not planned, so there is no storyboard.</Empty>
           )}
         </Tabs.Content>
         <Tabs.Content className="min-h-0 flex-1 -outline-offset-2" value="code">
-          {done ? (
-            <CodeTab video={video} />
+          {done || (making && video.scenes.length > 0 && !drafting) ? (
+            <CodeTab live={live} video={video} />
           ) : (
             <Empty>
-              {isMaking(video)
-                ? 'The Manim code of every scene appears once the video is finished.'
+              {making
+                ? 'You can watch the Manim code being written here once the lesson is planned.'
                 : 'There is no code, because the video was not finished.'}
             </Empty>
           )}
         </Tabs.Content>
 
         <div className="flex h-9 shrink-0 items-center justify-between gap-3 border-t border-line px-4 text-xs text-ink-faint">
-          <span className="truncate">
-            {video.quality} · {voice}
-          </span>
+          {making ? (
+            <Making video={video} />
+          ) : (
+            <span className="truncate">
+              {video.quality} · {voice}
+            </span>
+          )}
           {done && video.started_at && video.finished_at ? (
             <span className="shrink-0 tabular-nums">
               Made in {clock(video.finished_at - video.started_at)}

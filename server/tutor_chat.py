@@ -9,7 +9,7 @@ from typing import get_args
 import anthropic
 
 from tutor.config import QUALITIES
-from tutor.llm import REQUEST, AgentError
+from tutor.llm import AgentError, routing
 from tutor.tts import VOICES
 
 from .schemas import Level, Message, Options, Video
@@ -250,7 +250,7 @@ async def reply(
             messages=_with_screen(history(messages), messages, current),
             tools=[MAKE_VIDEO, CHANGE_VIDEO],
             output_config={"effort": "low"},
-            **REQUEST,
+            **routing(model),
         ) as stream:
             async for piece in stream.text_stream:
                 if not wrote:

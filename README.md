@@ -159,6 +159,10 @@ The tables are in a schema of their own, `tutor`, which the role in `DATABASE_UR
 
 Models, effort and parallelism are set in `.env`; see `.env.example`. A model must support tools, structured output and image input, because scene agents look at their own frames. Requests go to OpenRouter's Anthropic-compatible endpoint through the Anthropic SDK; no Anthropic key is used.
 
+Most of the time that a video takes is spent waiting for the model. So requests go to the host that writes fastest at the moment (`REQUEST` in `tutor/llm.py`), as long as it costs no more than `MAX_PRICE`; for a model that is not listed there, no limit is set. A host that goes silent is given up after 90 seconds, and a reply that does not end is stopped.
+
+While a video is made, `/api/chats/{id}/events` streams it as server-sent events: `message` has the storyboard as far as it is written, `code` the changes to a scene's code, and `thought` what the model is thinking. Some hosts send the code of a scene in one piece; the page then types it out (`web/src/lib/use-typed.ts`).
+
 ## Safety
 
 Scene agents write Python that runs on your machine. Code is checked against an import allowlist and runs without your API key in its environment, with a timeout. On macOS it also has no network access and can only write to its job folder and the temp folder. On Linux there is no OS sandbox, so run the app in a container, especially if other people can submit topics.

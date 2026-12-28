@@ -798,6 +798,91 @@ def test_live_updates(site, router, studio):
     until(lambda: not site.app.state.service._pages)  # the closed page is forgotten
 
 
+def apply(edits):
+    """What a browser has after these events. JavaScript counts in UTF-16 units."""
+    code = {}
+    for e in edits:
+        old = code.get(e["scene"], "").encode("utf-16-le")
+        at, end = 2 * e["at"], 2 * (e["at"] + (e["remove"] or 0))
+        kept = (old[:at], old[end:]) if e["remove"] is not None else (b"", b"")
+        code[e["scene"]] = (kept[0] + e["text"].encode("utf-16-le") + kept[1]).decode("utf-16-le")
+    return code
+
+
+@pytest.mark.parametrize("old, new", [
+    ("a = 1", "a = 1\nb = 2"), ("a = 1\nb", "a = 22\nb"), ("'🙂' x", "'🙂🙂' y"), ("aaa", "aa"),
+    ("'😀'", "'😁'"), ("", "x"), ("abc", ""),
+])
+def test_code_edit_turns_the_old_into_the_new(old, new):
+    first = server_chats.code_edit("v", 0, None, old)
+    then = server_chats.code_edit("v", 0, old, new)
+    assert apply([first.model_dump(), then.model_dump()]) == {0: new}
+    grown = server_chats.code_edit("v", 0, "x" * 9000, "x" * 9000 + "y")
+    assert (grown.at, grown.remove, grown.text) == (9000, 0, "y")
+
+
+def test_storyboard_and_code_are_streamed_while_they_are_written(site, router, studio, monkeypatch):
+    step = threading.Event()
+
+    async def run(request, progress, log):
+        async def wait():
+            while not step.is_set():
+                await asyncio.sleep(0.01)
+            step.clear()
+
+        beat = {"narration": "The Moon pu"}
+        progress.draft = {"title": "Tides", "scenes": [{"title": "One", "goal": "g", "beats": [beat]}]}, 0
+        await wait()
+        progress.starts = [0.0, 9.0]
+        progress.scenes = [pipeline.SceneStatus(s.title, "working") for s in PLAN.scenes]
+        progress.plan = PLAN
+        progress.scenes[1].thought = "Where to put it"
+        progress.scenes[1].code = "from tutorkit", True
+        await wait()
+        progress.scenes[1].thought = ""
+        progress.scenes[1].code = "from tutorkit import *", False
+        await wait()
+        progress.error = "enough"
+
+    monkeypatch.setattr(pipeline, "run", run)
+    router.script = [VIDEO]
+    chat_id = site.new("Why are there tides?")
+    until(lambda: (v := site.chat(chat_id)["messages"][-1]["video"]) and v["scenes"])
+    assert site.chat(chat_id)["title"] == "Why are there tides?"  # not from a draft
+    drafts, planned, edits, thoughts = [], [], [], []
+    with site.http.stream("GET", f"/api/chats/{chat_id}/events") as stream:
+        for line in stream.iter_lines():
+            if line.startswith("event: "):
+                kind = line[7:]
+            if not line.startswith("data: "):
+                continue
+            data = json.loads(line[6:])
+            if kind == "thought":
+                thoughts.append((data["scene"], data["text"]))
+                continue
+            if kind == "code":
+                edits.append(data)
+                step.set()
+                continue
+            video = (data if kind == "message" else data["messages"][-1])["video"]
+            if video["status"] == "failed":
+                break
+            if video["scenes"][0]["state"] == "draft":
+                drafts.append(video)
+                step.set()
+            else:
+                planned.append(video)
+    [scene] = drafts[0]["scenes"]
+    assert (scene["title"], scene["writing"]) == ("One", True)
+    assert scene["beats"][0]["narration"] == "The Moon pu"
+    assert [s["writing"] for s in planned[0]["scenes"]] == [False, True]
+    assert [(e["scene"], e["at"], e["remove"], e["text"]) for e in edits] == [
+        (1, 0, None, "from tutorkit"), (1, 13, 0, " import *")]
+    assert apply(edits) == {1: "from tutorkit import *"}
+    assert thoughts == [(1, "Where to put it"), (1, "")]
+    assert site.chat(chat_id)["title"] == PLAN.title
+
+
 def test_slow_page_gets_only_the_newest_state(router):
     async def go():
         service = server_chats.ChatService(None)

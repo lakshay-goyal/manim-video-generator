@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import re
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -18,9 +19,10 @@ from .config import PACKAGE, PREVIEW, SKILLS_DIR, TEMPLATES_DIR, Settings
 from .critic import critique, inspect
 from .director import direct
 from .lint import hint, review
-from .llm import FATAL, REQUEST, AgentError, Usage, explain
+from .llm import FATAL, AgentError, Usage, explain, finish, follow_thoughts, routing
 from .models import ScenePlan, VideoPlan
 from .parts import fitting, reinvented
+from .planner import Think, read_partly
 from .renderer import Renderer, RenderResult
 
 BEAT_PAUSE = 0.4  # breathing room after each narration beat, seconds
@@ -29,6 +31,12 @@ EXAMPLES_DIR = PACKAGE / "examples"
 MAX_NUDGES = 2  # times an agent that stops too early is sent back to work
 MAX_FAILURES = 4  # dropped connections one agent survives
 BACKOFF = 3  # seconds, to the power of the number of failures
+# Characters in one tool call. Finished scenes have about 10,000. Now and then the model repeats
+# itself until it runs out of tokens, which takes three minutes and gives nothing that can be used.
+RUNAWAY = 60_000
+SHOW_SECONDS = 0.08  # shortest time between two looks at code that is being written
+
+Show = Callable[[str, bool], None]  # gets the code so far, and whether it is still being written
 
 # Where to look for a worked example when none uses the suggested template.
 NEAREST = {
@@ -214,6 +222,50 @@ def _frame_content(result: RenderResult, visuals: list[str]) -> list:
     return content
 
 
+class Runaway(Exception):
+    """The model is writing much more than a scene can need."""
+
+
+def _written(tool: str, arguments: str, code: str) -> str | None:
+    """The scene as it is after the part of a tool call that has arrived, or None if that is unknown.
+
+    A half-written edit already counts: its old text is replaced by as much as there is of the new.
+    """
+    args = read_partly(arguments)
+    if not isinstance(args, dict):
+        return None
+    if tool == "render_scene":
+        return args.get("code") or None
+    if tool != "edit_scene" or not isinstance(args.get("edits"), list):
+        return None
+    for edit in args["edits"]:
+        old, new = (edit.get("old_text"), edit.get("new_text")) if isinstance(edit, dict) else (None, None)
+        if old and isinstance(new, str) and code.count(old) == 1:
+            code = code.replace(old, new)
+    return code
+
+
+def _follow(show: Show, current: Callable[[], str], think: Think) -> Callable:
+    """For `finish`: shows the code in a tool call while the model is still writing it."""
+    tool, arguments, last, on_thought = "", "", 0.0, follow_thoughts(think)
+
+    def on_event(event) -> None:
+        nonlocal tool, arguments, last
+        on_thought(event)
+        if event.type == "content_block_start":
+            tool, arguments = getattr(event.content_block, "name", ""), ""
+        elif event.type == "input_json":
+            arguments += event.partial_json
+            if len(arguments) > RUNAWAY:
+                raise Runaway
+            if time.monotonic() - last >= SHOW_SECONDS:
+                last = time.monotonic()
+                if code := _written(tool, arguments, current()):
+                    show(code, True)
+
+    return on_event
+
+
 def _blocks(error: ToolError) -> list:
     content = error.content
     return [{"type": "text", "text": content}] if isinstance(content, str) else list(content)
@@ -255,12 +307,15 @@ async def build_scene(
     say: Callable[[str], None],
     current: str | None = None,
     change: str = "",
+    show: Show = lambda code, writing: None,
+    think: Think = lambda text: None,
 ) -> str:
     """Return the code of the best version of the scene. Raises AgentError if nothing rendered.
 
     Several agents build the scene independently and a judge picks one, because the quality of a
     single attempt varies a lot. With `current`, one agent repairs that version instead, or makes
-    the requested `change` to it.
+    the requested `change` to it. `show` gets the code while it is written and `think`
+    what the agent is thinking; of several versions, the first one's.
     """
     async def build(n: int) -> Candidate:
         def tell(text: str) -> None:
@@ -268,7 +323,8 @@ async def build_scene(
 
         return await _build_version(
             client, settings, usage, renderer, plan, index, durations, start,
-            workdir if count == 1 else workdir / f"version{n}", tell, current, change=change)
+            workdir if count == 1 else workdir / f"version{n}", tell, current, change=change,
+            **({"show": show, "think": think} if n == 1 else {}))
 
     count = 1 if current is not None else max(1, settings.variants)
     if count == 1:
@@ -359,6 +415,8 @@ async def _build_version(
     flaws: list[str] | None = None,
     added: str = "",
     change: str = "",
+    show: Show = lambda code, writing: None,
+    think: Think = lambda text: None,
 ) -> Candidate:
     """One agent's best render. Raises AgentError if nothing rendered.
 
@@ -380,6 +438,7 @@ async def _build_version(
     async def attempt(code: str, check: bool = True) -> list:
         nonlocal best, draft, attempts, told
         draft = code
+        show(code, False)
         mistakes = review(code, len(durations)) if check else []
         if check and not mistakes and not told and (mistakes := reinvented(code, plan.scenes[index].brief)):
             told = True  # once only: the agent may have a reason to insist
@@ -494,7 +553,7 @@ async def _build_version(
                      "render_scene or edit_scene. This time it was handled for you:"}, *feedback]
         if best is None:
             cut = "Your reply was cut off because it was too long. Think less and keep the code " \
-                "under 200 lines. " if message.stop_reason == "max_tokens" else ""
+                "under 200 lines. " if stop == "max_tokens" else ""
             return [{"type": "text", "text": f"{cut}No version of the scene has rendered yet, so the "
                      f"task is not finished. Call render_scene with the complete file now. {left()}"}]
         if best.result.issues:
@@ -544,6 +603,8 @@ async def _build_version(
         "changing the scene" if change else "repairing the scene")
     messages: list = [{"role": "user", "content": request}]
     stop, nudges, reviews, failures = None, 0, 0, 0
+    follow = _follow(show, lambda: draft, think)
+
     max_reviews = min(1, settings.max_reviews) if change else settings.max_reviews
     while turns < settings.max_turns:
         # The runner ends when the model stops calling tools, so a nudge starts a new one.
@@ -558,12 +619,19 @@ async def _build_version(
             cache_control={"type": "ephemeral"},
             stream=True,
             thread=False,  # never sent: makes the SDK post the whole history instead of a thread id
-            **REQUEST,
+            **routing(settings.scene_model),
         )
         answered = False
         try:
             async for stream in runner:
-                message = await stream.get_final_message()
+                try:
+                    message = await finish(stream, follow)
+                except Runaway:  # the same as a reply that was cut off
+                    message, stop, answered = stream.current_message_snapshot, "max_tokens", False
+                    turns += 1
+                    say("stopped a reply that did not end")
+                    await stream.close()
+                    break
                 usage.add(message.usage)
                 turns += 1
                 stop = message.stop_reason

@@ -3,14 +3,16 @@
 import asyncio
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 from typing import ClassVar
 
 import av
 import numpy as np
 import pytest
 
-from tutor import pipeline, planner, tts
+from tutor import llm, pipeline, planner, tts
 from tutor.config import TEMPLATES_DIR, Settings
 from tutor.llm import AgentError, Usage, make_client
 
@@ -179,6 +181,10 @@ def test_prompt_to_video(api):
     assert level(3.3, 3.5) < 0.01
     assert "00:00:00,000 -->" in p.captions.read_text()
 
+    assert p.scenes[0].code == (final_code, False)  # what a page watched being written
+    draft, writing = p.draft
+    assert (draft["title"], writing) == ("Test video", None)
+
     # What was sent to OpenRouter.
     scene_calls = [b for _, b in api.seen if "tools" in b]
     for headers, body in api.seen:
@@ -186,7 +192,9 @@ def test_prompt_to_video(api):
         assert headers["authorization"] == "Bearer test-key"
         assert "x-api-key" not in headers and "must-not-leak" not in str(headers)
         assert body["model"] == "z-ai/glm-5.3-flash"
-        assert body["provider"] == {"require_parameters": True}
+        assert body["provider"] == {
+            "require_parameters": True, "sort": "throughput",
+            "max_price": {"prompt": 0.25, "completion": 0.8}}
         assert "fallbacks" not in body and "thread" not in body
     assert len({json.dumps(b["system"]) for b in scene_calls}) == 1  # shared cache prefix
     last = max(scene_calls, key=lambda b: len(b["messages"]))["messages"]
@@ -422,3 +430,127 @@ def test_planner_hears_about_things_in_the_title_strip(api):
     api.plans = [json.dumps(low)]
     make_plan()
     assert "outside the picture area: (0, -3.5)" in json.dumps(api.seen[1][1]["messages"][-1])
+
+
+def drafts_of(*plans, api):
+    """The drafts that a page would see while these plans are written one after the other."""
+    api.plans = [json.dumps(plan) for plan in plans]
+    seen = []
+
+    async def go():
+        async with make_client() as client:
+            await planner.plan_video(client, Settings(), Usage(), "Pages", "all", 1.0,
+                                     lambda draft, complete: seen.append((draft, complete)))
+
+    asyncio.run(go())
+    return seen
+
+
+def test_plan_can_be_followed_while_it_is_written(api):
+    seen = drafts_of(PLAN, api=api)
+    assert seen[-1][1] and seen[-1][0]["scenes"][1]["title"] == "Refused scene"
+    whole = json.dumps(PLAN)
+    part = planner.read_partly(whole[: whole.index("word word") + 7])
+    assert part["title"] == "Test video"
+    assert part["scenes"][0]["beats"] == [{"narration": "word wo"}]
+    assert planner.read_partly("Here it") is None and planner.read_partly("{nonsense") is None
+
+
+def test_improved_plan_replaces_the_draft_scene_by_scene(api, monkeypatch):
+    """The storyboard on screen must not vanish when the plan is written a second time."""
+    better = json.loads(json.dumps(PLAN))
+    better["scenes"][0]["title"] = "Better"
+    seen = []
+
+    async def plan_video(client, settings, usage, topic, level, minutes, on_draft, stage, think):
+        def scenes():
+            draft, at = progress.draft
+            return [s["title"] for s in draft["scenes"]], at
+
+        on_draft({"title": "Te"}, False)
+        seen.append(scenes())
+        on_draft({**PLAN, "scenes": PLAN["scenes"][:1]}, False)
+        seen.append(scenes())
+        on_draft(PLAN, True)
+        seen.append(scenes())
+        on_draft({**better, "scenes": [{"title": "Bet"}]}, False)
+        seen.append(scenes())
+        on_draft({**better, "scenes": [better["scenes"][0], {"title": "Ref"}]}, False)
+        seen.append(scenes())
+        raise AgentError("enough")
+
+    monkeypatch.setattr(planner, "plan_video", plan_video)
+    progress = pipeline.Progress()
+    asyncio.run(pipeline.run(REQUEST, progress, settings=Settings()))
+    assert progress.error == "enough"
+    assert seen == [
+        ([], None),
+        (["Good scene"], 0),
+        (["Good scene", "Refused scene"], None),
+        (["Good scene", "Refused scene"], 0),
+        (["Better", "Refused scene"], 1),
+    ]
+
+
+def test_narration_is_recorded_ahead_and_only_once(monkeypatch):
+    recorded = []
+
+    async def synthesize(text, voice):
+        recorded.append(text)
+        await asyncio.sleep(0.01)
+        return np.zeros(tts.SAMPLE_RATE, dtype=np.float32)
+
+    monkeypatch.setattr(tts, "synthesize_async", synthesize)
+    first = planner.ScenePlan.model_validate(scene("One", "recap", 1))
+    first.beats[0].narration = "kept"
+
+    async def go():
+        narrator = pipeline._Narrator("af_heart")
+        narrator.prepare(["kept", "dropped later"])
+        await asyncio.sleep(0)
+        narrator.prepare(["kept", "new"])  # the plan was improved
+        audio, durations = await narrator.narrate(first)
+        await narrator.aclose()
+        return len(audio), durations
+
+    assert asyncio.run(go()) == (1, [1 + pipeline.BEAT_PAUSE])
+    assert recorded.count("kept") == 1 and "dropped later" not in recorded
+
+
+def test_silent_host_is_given_up(api, monkeypatch):
+    """A connection that stays open without a word would otherwise hold a video up for ten minutes."""
+    monkeypatch.setattr(llm, "STALLED", 0.2)
+    monkeypatch.setattr(llm, "RETRY_WAIT", 0)
+    post, calls = FakeRouter.do_POST, []
+
+    def do_POST(self):
+        calls.append(1)
+        if len(calls) == 1:
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(b": OPENROUTER PROCESSING\n\n")
+            self.wfile.flush()
+            time.sleep(1)
+            return
+        post(self)
+
+    monkeypatch.setattr(FakeRouter, "do_POST", do_POST)
+    assert make_plan().title == "Test video"
+    assert len(calls) == 2
+
+
+def test_thoughts_grow_in_place_and_end_with_the_answer():
+    seen, whole = [], "".join(f"line {i:04}\n" for i in range(300))
+    follow = llm.follow_thoughts(seen.append)
+    for end in range(50, len(whole), 50):
+        follow(SimpleNamespace(type="thinking", snapshot=whole[:end]))
+    follow(SimpleNamespace(type="content_block_start", content_block=SimpleNamespace(type="text")))
+    assert seen.pop() == ""
+    assert all(text.startswith("line ") and len(text) < 3 * llm.THOUGHT for text in seen)
+    assert len({text[:9] for text in seen}) < len(seen) / 4  # mostly the same start as before
+
+
+def test_only_models_with_a_known_price_have_a_limit():
+    assert "max_price" in llm.routing("z-ai/glm-5.3-flash")["extra_body"]["provider"]
+    assert llm.routing("other/model") == llm.REQUEST

@@ -8,7 +8,7 @@ import anthropic
 from pydantic import BaseModel, Field, ValidationError
 
 from .config import SKILLS_DIR, Settings
-from .llm import FATAL, REQUEST, Usage
+from .llm import FATAL, Usage, finish, routing
 from .planner import extract_json
 
 RETRY_WAIT = 3  # seconds, tripled after each failure
@@ -111,9 +111,9 @@ async def _ask(
             "effort": settings.scene_effort,
             "format": {"type": "json_schema", "schema": anthropic.transform_schema(Review)},
         },
-        **REQUEST,
+        **routing(settings.scene_model),
     ) as stream:
-        reply = await stream.get_final_message()
+        reply = await finish(stream)
     usage.add(reply.usage)
     try:
         review = Review.model_validate(

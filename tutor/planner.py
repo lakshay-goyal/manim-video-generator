@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
+import time
+from collections.abc import Callable
 
 import anthropic
 from pydantic import BaseModel, Field, ValidationError
+from pydantic_core import from_json
 
 from .config import EXAMPLES_DIR, SKILLS_DIR, Settings
-from .llm import REQUEST, AgentError, Usage
+from .llm import AgentError, Usage, ask, follow_thoughts
 from .models import PlanChange, ScenePlan, VideoPlan
 
 WORDS_PER_MINUTE = 175  # measured with the Kokoro voice, pauses between beats included
@@ -21,6 +25,7 @@ COORDINATES = re.compile(r"\(-?\d+(?:\.\d+)?, ?-?\d|\b[xy] ?(?:=|about|at) ?-?\d
 MIN_COORDINATES = 4  # per brief
 POINT = re.compile(r"\((-?\d+(?:\.\d+)?), ?(-?\d+(?:\.\d+)?)\)")
 AREA_X, AREA_LOW, AREA_HIGH = 6.7, -2.75, 2.65  # the title and key phrase need the rest
+DRAFT_SECONDS = 0.08  # shortest time between two looks at a plan that is being written
 UNSPEAKABLE = re.compile(r"[*_#`$\\^=<>{}\[\]|~/+×÷√π²³≤≥≈→]")
 
 
@@ -147,6 +152,33 @@ def extract_json(text: str):
     return data
 
 
+def read_partly(text: str):
+    """The JSON object that `text` is the beginning of, as far as it goes, or None."""
+    start = text.find("{")
+    if start >= 0:
+        with contextlib.suppress(ValueError):
+            return from_json(text[start:].encode(errors="ignore"), allow_partial="trailing-strings")
+    return None
+
+
+Think = Callable[[str], None]  # gets a passage of what the model is thinking, "" at the end
+
+
+def _follow(show: Callable[[dict], None], think: Think) -> Callable:
+    """For `ask`: passes on the JSON object in the reply while it is still being written."""
+    last, on_thought = 0.0, follow_thoughts(think)
+
+    def on_event(event) -> None:
+        nonlocal last
+        on_thought(event)
+        if event.type == "text" and time.monotonic() - last >= DRAFT_SECONDS:
+            last = time.monotonic()
+            if isinstance(draft := read_partly(event.snapshot), dict):
+                show(draft)
+
+    return on_event
+
+
 def parse_plan(text: str) -> VideoPlan:
     return VideoPlan.model_validate(extract_json(text))
 
@@ -158,10 +190,12 @@ def _what_is_wrong(error: ValueError) -> list[str]:
 
 
 async def review_plan(
-    client: anthropic.AsyncAnthropic, settings: Settings, usage: Usage, plan: VideoPlan
+    client: anthropic.AsyncAnthropic, settings: Settings, usage: Usage, plan: VideoPlan,
+    think: Think = lambda text: None,
 ) -> list[str]:
     """What an independent critic finds wrong with the plan. An unusable review counts as nothing."""
-    async with client.messages.stream(
+    reply = await ask(
+        client, usage, follow_thoughts(think),
         model=settings.planner_model,
         max_tokens=48_000,
         system=(SKILLS_DIR / "plan_critic.md").read_text(),
@@ -174,10 +208,7 @@ async def review_plan(
             "effort": settings.planner_effort,
             "format": {"type": "json_schema", "schema": anthropic.transform_schema(PlanReview)},
         },
-        **REQUEST,
-    ) as stream:
-        reply = await stream.get_final_message()
-    usage.add(reply.usage)
+    )
     try:
         review = PlanReview.model_validate(
             extract_json("".join(b.text for b in reply.content if b.type == "text")))
@@ -193,7 +224,12 @@ async def plan_video(
     topic: str,
     level: str,
     minutes: float,
+    on_draft: Callable[[dict, bool], None] = lambda draft, complete: None,
+    stage: Callable[[str], None] = lambda text: None,
+    think: Think = lambda text: None,
 ) -> VideoPlan:
+    """`on_draft` gets the plan while it is written, and whether it is complete. Until then it is a
+    dict that may lack anything. A plan that is improved is written once more from the start."""
     messages: list = [{
         "role": "user",
         "content": (
@@ -208,7 +244,8 @@ async def plan_video(
     for _ in range(ROUNDS):
         # The schema goes in output_config rather than output_format, because the SDK would
         # then parse strictly and discard a reply that is only slightly off.
-        async with client.messages.stream(
+        reply = await ask(
+            client, usage, _follow(lambda draft: on_draft(draft, False), think),
             model=settings.planner_model,
             max_tokens=64_000,
             system=system_prompt(),
@@ -218,10 +255,7 @@ async def plan_video(
                 "format": {"type": "json_schema", "schema": anthropic.transform_schema(VideoPlan)},
             },
             cache_control={"type": "ephemeral"},
-            **REQUEST,
-        ) as stream:
-            reply = await stream.get_final_message()
-        usage.add(reply.usage)
+        )
         if reply.stop_reason == "refusal":
             raise AgentError("The model declined to make a video about this topic.")
         text = "".join(b.text for b in reply.content if b.type == "text")
@@ -233,13 +267,15 @@ async def plan_video(
                 if reply.stop_reason == "max_tokens" else _what_is_wrong(e)
             )
         else:
+            on_draft(plan.model_dump(), True)
             problems = _problems(plan, minutes)
             if not problems:
                 if reviews == REVIEWS:
                     return plan
                 reviews += 1
+                stage("Checking the plan")
                 try:
-                    problems = await review_plan(client, settings, usage, plan)
+                    problems = await review_plan(client, settings, usage, plan, think)
                 except anthropic.APIConnectionError:
                     return plan
                 if not problems:
@@ -252,6 +288,7 @@ async def plan_video(
                     best = score, plan
         if not text.strip():
             continue  # nothing to correct: ask again
+        stage("Improving the plan")
         messages += [
             {"role": "assistant", "content": text},
             {"role": "user", "content": "Revise the plan and return it in full as JSON. Keep what "
@@ -308,8 +345,23 @@ async def change_plan(
     plan: VideoPlan,
     request: str,
     may_keep_all: bool = False,
+    on_draft: Callable[[dict, bool], None] = lambda draft, complete: None,
+    think: Think = lambda text: None,
 ) -> PlanChange:
     """Decide which scenes a requested change affects, and how."""
+    old = plan.model_dump()
+
+    def show(change: dict) -> None:
+        """The scenes decided on so far, as a plan."""
+        scenes = []
+        for c in change.get("scenes") or []:
+            number = c.get("number")
+            if isinstance(c.get("scene"), dict):
+                scenes.append(c["scene"])
+            elif "scene" in c and isinstance(number, int) and 1 <= number <= len(plan.scenes):
+                scenes.append(old["scenes"][number - 1])
+        on_draft(old | {"scenes": scenes}, False)
+
     messages: list = [{"role": "user", "content": (
         f"<plan>\n{plan.model_dump_json(indent=1)}\n</plan>\n\n"
         f"<request>\n{request}\n</request>\n\n"
@@ -319,7 +371,8 @@ async def change_plan(
     )}]
     best = None
     for _ in range(CHANGE_ROUNDS):
-        async with client.messages.stream(
+        reply = await ask(
+            client, usage, _follow(show, think),
             model=settings.planner_model,
             max_tokens=64_000,
             system=(SKILLS_DIR / "revise.md").read_text(),
@@ -328,10 +381,7 @@ async def change_plan(
                 "effort": settings.planner_effort,
                 "format": {"type": "json_schema", "schema": anthropic.transform_schema(PlanChange)},
             },
-            **REQUEST,
-        ) as stream:
-            reply = await stream.get_final_message()
-        usage.add(reply.usage)
+        )
         if reply.stop_reason == "refusal":
             raise AgentError("The model declined to make this change.")
         text = "".join(b.text for b in reply.content if b.type == "text")
@@ -342,6 +392,7 @@ async def change_plan(
         else:
             problems = _change_errors(plan, change, may_keep_all)
             if not problems:
+                on_draft(apply_change(plan, change).model_dump(), True)
                 best = change
                 problems = [
                     p for i, c in enumerate(change.scenes, 1) if c.scene

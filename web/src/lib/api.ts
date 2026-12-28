@@ -1,5 +1,5 @@
 import { refreshSession } from './auth';
-import type { AppConfig, Chat, ChatSummary, Message, Options, RenderState } from './types';
+import type { AppConfig, Chat, ChatSummary, CodeEdit, Message, Options, RenderState, Thought } from './types';
 
 export class ApiError extends Error {
   constructor(
@@ -65,15 +65,24 @@ export const thumbnailUrl = (id: string) => `/api/videos/${id}/thumbnail`;
 
 /**
  * Live updates of one chat. `chat` is sent on every (re)connect and when messages were added or
- * removed; `message` replaces the message with the same id. EventSource reconnects by itself.
+ * removed; `message` replaces the message with the same id; `code` changes code that is being
+ * written; `thought` replaces what the model is thinking. EventSource reconnects by itself.
  */
 export function subscribe(
   id: string,
-  on: { chat: (chat: Chat) => void; message: (message: Message) => void; state: (live: boolean) => void },
+  on: {
+    chat: (chat: Chat) => void;
+    message: (message: Message) => void;
+    code: (edit: CodeEdit) => void;
+    thought: (thought: Thought) => void;
+    state: (live: boolean) => void;
+  },
 ): () => void {
   const source = new EventSource(`/api/chats/${id}/events`);
   source.addEventListener('chat', (e) => on.chat(JSON.parse(e.data) as Chat));
   source.addEventListener('message', (e) => on.message(JSON.parse(e.data) as Message));
+  source.addEventListener('code', (e) => on.code(JSON.parse(e.data) as CodeEdit));
+  source.addEventListener('thought', (e) => on.thought(JSON.parse(e.data) as Thought));
   source.onopen = () => on.state(true);
   source.onerror = () => on.state(false);
   return () => source.close();
